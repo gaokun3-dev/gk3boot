@@ -38,6 +38,8 @@ extern const EFI_GUID gk3_guid_file_info;
 extern const EFI_GUID gk3_guid_text_in;
 extern const EFI_GUID gk3_guid_text_in_ex;
 extern const EFI_GUID gk3_guid_gop;
+extern const EFI_GUID gk3_guid_abs_pointer;
+extern const EFI_GUID gk3_guid_simple_pointer;
 extern const EFI_GUID gk3_guid_partition_info;
 extern const EFI_GUID gk3_guid_usb_device;     /* 高通 EFI_USB_DEVICE_PROTOCOL（ABL EFIUsbDevice.h） */
 extern const EFI_GUID gk3_guid_usbfn_io;

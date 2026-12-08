@@ -2,7 +2,7 @@
  * gk3probe.efi —— 统一启动入口的只读探针（见 README.md）。
  *
  * 作为 systemd-boot 的 efi 条目、经 LoaderEntryOneShot 进入；只读地收集入口要依赖的
- * 固件事实，写进自己所在 ESP 的 \EFI\gk3boot\probe\log-<n>.txt（n 递增、不覆盖），
+ * 固件事实，写进自己所在目录的 log-<n>.txt（n 递增、不覆盖），
  * 同时打到屏幕；最后 ResetSystem(EfiResetCold) —— 下一次启动自动回到 ESP default 的 Android，
  * 日志从 Android 里只读挂 ESP 取（步骤见 README.md）。
  *
@@ -18,6 +18,12 @@
  * LoadOptions（systemd-boot 条目的 options 行）：
  *   gk3probe.hold=<秒>       复位前在屏幕上停留多久，默认 3，最大 30（方便拍照）
  *   gk3probe.keyscan=<毫秒>   开头扫按键的时长，默认 2000，最大 10000（不阻塞等待，轮询）
+ *   gk3probe.touch=<秒>      触摸探测的时长，默认 0 = 不做，最大 30（期间要有人用手指点屏幕）
+ *   gk3probe.touchstart=1   触摸探测前调用华为固件的触摸启动协议（见 step_touch 上方的说明；会让固件打开 I2C、
+ *                           起 40 ms 定时器，读不到触点时再让它重配 GPIO 174）
+ *   gk3probe.flush=1        复位前对每个可写的 BlockIo 调一次 FlushBlocks（看日志文件冷复位后能不能留下来）
+ *   gk3probe.connect=1      触摸探测找不到指针协议时，对全部句柄 ConnectController 后再找一次
+ *                           （唯一不是只读的一步：会让固件给还没绑驱动的设备绑驱动）
  *   gk3probe.noreset=1       不复位，改为 return EFI_SUCCESS 回 systemd-boot（只给 QEMU 调试用；
  *                            真机上会停在不倒计时的菜单里，别用）
  */
@@ -39,7 +45,7 @@ extern const uint8_t gk3_child_pe_end[];
 
 static uint64_t T0;
 static unsigned n_err;
-static unsigned opt_hold = 3, opt_keyscan = 2000, opt_noreset = 0;
+static unsigned opt_hold = 3, opt_keyscan = 2000, opt_noreset = 0, opt_touch = 0, opt_connect = 0, opt_touchstart = 0, opt_flush = 0;
 static EFI_LOADED_IMAGE_PROTOCOL *self_li;
 
 #define MS() ((unsigned long long)(gk3_us_since(T0) / 1000u))
@@ -123,7 +129,12 @@ static void step_header(void)
     opt_hold = parse_opt(opts, "gk3probe.hold=", 3, 30);
     opt_keyscan = parse_opt(opts, "gk3probe.keyscan=", 2000, 10000);
     opt_noreset = parse_opt(opts, "gk3probe.noreset=", 0, 1);
-    gk3_logf("options: hold=%u s keyscan=%u ms noreset=%u\n", opt_hold, opt_keyscan, opt_noreset);
+    opt_touch = parse_opt(opts, "gk3probe.touch=", 0, 30);
+    opt_connect = parse_opt(opts, "gk3probe.connect=", 0, 1);
+    opt_touchstart = parse_opt(opts, "gk3probe.touchstart=", 0, 2);
+    opt_flush = parse_opt(opts, "gk3probe.flush=", 0, 1);
+    gk3_logf("options: hold=%u s keyscan=%u ms noreset=%u touch=%u s connect=%u\n", opt_hold, opt_keyscan, opt_noreset,
+             opt_touch, opt_connect);
 }
 
 /* ------------------------------------------------------------------ 1. 按键（最先做：看 systemd-boot 之后 ConIn 里还剩什么） */
@@ -263,23 +274,6 @@ static void step_image(void)
     }
 }
 
-static EFI_FILE_PROTOCOL *open_dir(EFI_FILE_PROTOCOL *at, const CHAR16 *name)
-{
-    EFI_FILE_PROTOCOL *d = NULL;
-    /* 先只读打开；没有才建（建目录是唯一一次"写目录"，只发生在第一次跑） */
-    EFI_STATUS st = at->Open(at, &d, (CHAR16 *)name, EFI_FILE_MODE_READ, 0);
-    if (st == EFI_NOT_FOUND)
-        st = at->Open(at, &d, (CHAR16 *)name, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
-                      EFI_FILE_DIRECTORY);
-    if (EFI_ERROR(st)) {
-        static char a[64];
-        gk3_ucs2_to_ascii(name, 64, a, sizeof(a));
-        FAIL("open dir %s: %s", a, gk3_efi_strerror(st));
-        return NULL;
-    }
-    return d;
-}
-
 static EFI_FILE_PROTOCOL *g_logdir;
 static unsigned g_log_n;
 static CHAR16 g_log_name[32];
@@ -296,7 +290,7 @@ static void name16(CHAR16 *out, unsigned n)
 static void step_open_log(void)
 {
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = NULL;
-    EFI_FILE_PROTOCOL *root = NULL, *d1, *d2, *f = NULL;
+    EFI_FILE_PROTOCOL *root = NULL, *f = NULL;
     sect("log file");
     if (!self_li) {
         FAIL("no LoadedImage: cannot locate ESP, log stays on screen only");
@@ -312,14 +306,20 @@ static void step_open_log(void)
         FAIL("OpenVolume: %s", gk3_efi_strerror(st));
         return;
     }
-    d1 = open_dir(root, u"EFI");
-    d2 = d1 ? open_dir(d1, u"gk3boot") : NULL;
-    g_logdir = d2 ? open_dir(d2, u"probe") : NULL;
-    if (d2)
-        d2->Close(d2);
-    if (d1)
-        d1->Close(d1);
+    /* 写在自己所在的目录：它一定存在（不用在可能已满的 ESP 上建目录），而且有条目引用它，
+     * boot_control HAL 开机回收 EFI\gk3boot 下未引用的目录时不会删（Gk3Boot.cpp） */
+    static CHAR16 dir[256];
+    if (!gk3_image_dir(self_li->FilePath, dir, sizeof(dir) / sizeof(dir[0]))) {
+        FAIL("cannot derive own directory from LoadedImage.FilePath, log stays on screen only");
+        root->Close(root);
+        return;
+    }
+    st = root->Open(root, &g_logdir, dir, EFI_FILE_MODE_READ, 0);
     root->Close(root);
+    if (EFI_ERROR(st)) {
+        FAIL("open own directory: %s", gk3_efi_strerror(st));
+        g_logdir = NULL;
+    }
     if (!g_logdir)
         return;
     /* n 递增、不覆盖：找第一个不存在的 log-<n>.txt */
@@ -345,10 +345,229 @@ static void step_open_log(void)
         return;
     }
     gk3_lg.file = f;
-    gk3_logf("log_file: \\EFI\\gk3boot\\probe\\log-%u.txt\n", g_log_n);
+    {
+        char a[256];
+        gk3_ucs2_to_ascii(dir, 256, a, sizeof(a));
+        gk3_logf("log_file: %slog-%u.txt\n", a, g_log_n);
+    }
     gk3_log_sync();
     if (gk3_lg.file_failed)
         FAIL("first write to log file: %s (continuing, screen only)", gk3_efi_strerror(gk3_lg.file_err));
+}
+
+/* ------------------------------------------------------------------ 2bis. 触摸（指针协议；gk3probe.touch=<秒> 才做） */
+
+/* UEFI 规范 12.7 / 12.5 的结构体，自己声明：不依赖 gnu-efi 头文件里有没有 */
+typedef struct {
+    UINT64 min_x, min_y, min_z, max_x, max_y, max_z;
+    UINT32 attributes;
+} gk3_abs_mode;
+typedef struct {
+    UINT64 x, y, z;
+    UINT32 buttons;
+} gk3_abs_state;
+typedef struct gk3_abs_pointer {
+    EFI_STATUS (EFIAPI *reset)(struct gk3_abs_pointer *, BOOLEAN);
+    EFI_STATUS (EFIAPI *get_state)(struct gk3_abs_pointer *, gk3_abs_state *);
+    EFI_EVENT wait;
+    gk3_abs_mode *mode;
+} gk3_abs_pointer;
+typedef struct {
+    UINT64 res_x, res_y, res_z;
+    BOOLEAN left, right;
+} gk3_rel_mode;
+typedef struct {
+    INT32 dx, dy, dz;
+    BOOLEAN left, right;
+} gk3_rel_state;
+typedef struct gk3_rel_pointer {
+    EFI_STATUS (EFIAPI *reset)(struct gk3_rel_pointer *, BOOLEAN);
+    EFI_STATUS (EFIAPI *get_state)(struct gk3_rel_pointer *, gk3_rel_state *);
+    EFI_EVENT wait;
+    gk3_rel_mode *mode;
+} gk3_rel_pointer;
+
+#define TOUCH_SRC 8
+
+static unsigned touch_collect(gk3_abs_pointer **ap, gk3_rel_pointer **rp, unsigned *n_rel)
+{
+    static char dp[512];
+    UINTN n = 0;
+    EFI_HANDLE *hs = NULL;
+    unsigned na = 0;
+    EFI_STATUS st = gk3_handles(&gk3_guid_abs_pointer, &n, &hs);
+    gk3_logf("AbsolutePointer handles: %llu (%s)\n", (unsigned long long)n, gk3_efi_strerror(st));
+    for (UINTN i = 0; i < n && na < TOUCH_SRC; i++) {
+        gk3_abs_pointer *p = NULL;
+        gk3_dp_text(gk3_dp_of(hs[i]), dp, sizeof(dp));
+        st = gk3_bs->HandleProtocol(hs[i], (EFI_GUID *)&gk3_guid_abs_pointer, (void **)&p);
+        gk3_logf("  abs[%llu]%s %s\n", (unsigned long long)i, hs[i] == gk3_st->ConsoleInHandle ? " (ConsoleIn)" : "", dp);
+        if (EFI_ERROR(st) || !p)
+            continue;
+        if (p->mode)
+            gk3_logf("    -> abs src %u: x %llu..%llu y %llu..%llu z %llu..%llu attr=0x%x\n", na,
+                     (unsigned long long)p->mode->min_x, (unsigned long long)p->mode->max_x,
+                     (unsigned long long)p->mode->min_y, (unsigned long long)p->mode->max_y,
+                     (unsigned long long)p->mode->min_z, (unsigned long long)p->mode->max_z, p->mode->attributes);
+        else
+            gk3_logf("    -> abs src %u: Mode=NULL\n", na);
+        ap[na++] = p;
+    }
+    gk3_free(hs);
+
+    n = 0;
+    hs = NULL;
+    *n_rel = 0;
+    st = gk3_handles(&gk3_guid_simple_pointer, &n, &hs);
+    gk3_logf("SimplePointer handles: %llu (%s)\n", (unsigned long long)n, gk3_efi_strerror(st));
+    for (UINTN i = 0; i < n && *n_rel < TOUCH_SRC; i++) {
+        gk3_rel_pointer *p = NULL;
+        gk3_dp_text(gk3_dp_of(hs[i]), dp, sizeof(dp));
+        st = gk3_bs->HandleProtocol(hs[i], (EFI_GUID *)&gk3_guid_simple_pointer, (void **)&p);
+        gk3_logf("  rel[%llu]%s %s\n", (unsigned long long)i, hs[i] == gk3_st->ConsoleInHandle ? " (ConsoleIn)" : "", dp);
+        if (EFI_ERROR(st) || !p)
+            continue;
+        if (p->mode)
+            gk3_logf("    -> rel src %u: res %llu,%llu,%llu left=%u right=%u\n", *n_rel,
+                     (unsigned long long)p->mode->res_x, (unsigned long long)p->mode->res_y,
+                     (unsigned long long)p->mode->res_z, p->mode->left, p->mode->right);
+        rp[(*n_rel)++] = p;
+    }
+    gk3_free(hs);
+    return na;
+}
+
+/* BIOS 2.16 的 I2cTouchPanel（8c88da42-7ca9-40b6-9fd3-473b8a77cc5a）入口只装 AbsolutePointer，不碰硬件；真正打开
+ * I2C、读 HID 描述符、起 40 ms 轮询定时器的是它另装的这个协议的 start（反汇编 0x2034：*This 的第一个字节是
+ * "已启动"标记，非 0 直接返回；config_gpio 在 0x19e4，无参数，经 TLMM 协议重配 GPIO 174）。 */
+static const EFI_GUID guid_hw_touch_init = {0x8d59d323, 0xc654, 0x4ae7, {0x7b, 0x15, 0xf2, 0x59, 0x04, 0x99, 0x2a, 0x42}};
+typedef struct gk3_hw_touch_init {
+    UINT64 started;
+    EFI_STATUS (EFIAPI *start)(struct gk3_hw_touch_init *);
+    void (EFIAPI *config_gpio)(void);
+} gk3_hw_touch_init;
+
+static gk3_hw_touch_init *g_hw_touch;
+
+static void touch_start(void)
+{
+    EFI_STATUS st = gk3_bs->LocateProtocol((EFI_GUID *)&guid_hw_touch_init, NULL, (void **)&g_hw_touch);
+    if (EFI_ERROR(st) || !g_hw_touch) {
+        g_hw_touch = NULL;
+        gk3_logf("touchstart: Huawei touch init protocol: %s\n", gk3_efi_strerror(st));
+        return;
+    }
+    gk3_logf("touchstart: protocol at %p started=0x%llx start=%p config_gpio=%p\n", (void *)g_hw_touch,
+             (unsigned long long)g_hw_touch->started, (void *)(UINTN)g_hw_touch->start,
+             (void *)(UINTN)g_hw_touch->config_gpio);
+    gk3_log_sync();
+    for (int pass = 0; pass < 2 && !(g_hw_touch->started & 0xff); pass++) {
+        if (pass) {
+            gk3_logf("touchstart: calling config_gpio() then retrying\n");
+            g_hw_touch->config_gpio();
+            gk3_bs->Stall(300000);
+        }
+        uint64_t t = gk3_ticks();
+        st = g_hw_touch->start(g_hw_touch);
+        gk3_logf("touchstart: start() pass %d = %s in %llu ms, started=0x%llx\n", pass, gk3_efi_strerror(st),
+                 (unsigned long long)(gk3_us_since(t) / 1000u), (unsigned long long)g_hw_touch->started);
+    }
+    /* TouchPanelInit 开机时把 GPIO 174 拉高（IC 复位进 I2C HID），config_gpio 再把它拉低。
+     * 只启动不拉低时实测只收到一份报告就再没有了，所以启动后立刻调一次 */
+    if (opt_touchstart >= 2 && (g_hw_touch->started & 0xff)) {
+        g_hw_touch->config_gpio();
+        gk3_logf("touchstart: config_gpio() called right after start\n");
+    }
+}
+
+static void step_touch(void)
+{
+    gk3_abs_pointer *ap[TOUCH_SRC];
+    gk3_rel_pointer *rp[TOUCH_SRC];
+    unsigned errs[2 * TOUCH_SRC] = {0}, n_rel = 0, n_ev = 0;
+    if (!opt_touch)
+        return;
+    sect("touch (AbsolutePointer / SimplePointer)");
+    if (opt_touchstart)
+        touch_start();
+    unsigned n_abs = touch_collect(ap, rp, &n_rel);
+    if (!n_abs && opt_connect) {
+        UINTN n = 0;
+        EFI_HANDLE *hs = NULL;
+        EFI_STATUS st = gk3_bs->LocateHandleBuffer(AllHandles, NULL, NULL, &n, &hs);
+        gk3_logf("connect: no AbsolutePointer; ConnectController(recursive) on %llu handles (%s)\n",
+                 (unsigned long long)n, gk3_efi_strerror(st));
+        gk3_log_sync();
+        uint64_t t = gk3_ticks();
+        for (UINTN i = 0; !EFI_ERROR(st) && i < n; i++)
+            gk3_bs->ConnectController(hs[i], NULL, NULL, TRUE);
+        gk3_free(hs);
+        gk3_logf("connect: done in %llu ms\n", (unsigned long long)(gk3_us_since(t) / 1000u));
+        n_abs = touch_collect(ap, rp, &n_rel);
+    }
+    if (!n_abs && !n_rel) {
+        gk3_logf("TOUCH RESULT: no pointer protocol, nothing to poll\n");
+        return;
+    }
+    gk3_log_sync();
+    gk3_logf("touchscan.begin abs=%u rel=%u window=%u s\n", n_abs, n_rel, opt_touch);
+    gk3_screenf(">>> TOUCH THE SCREEN NOW: tap the 4 corners (top-left, top-right, bottom-right, bottom-left), "
+                "then the center <<<\n");
+    uint64_t t = gk3_ticks();
+    /* 本机固件的 GetState 没有新数据时也返回 SUCCESS（不是 NOT_READY），所以只记状态变化 */
+    gk3_abs_state last[TOUCH_SRC];
+    gk3_memset(last, 0xff, sizeof(last));
+    bool gpio_done = opt_touchstart >= 2;
+    unsigned hb = 0;
+    while (gk3_us_since(t) / 1000000u < opt_touch) {
+        /* 启动成功却 8 秒没有任何触点：重配一次 GPIO 174 再看 */
+        if (g_hw_touch && !gpio_done && n_ev <= n_abs && gk3_us_since(t) / 1000000u >= 8) {
+            gpio_done = true;
+            gk3_logf("touchscan: no touch after 8 s, calling config_gpio() -- KEEP TAPPING\n");
+            g_hw_touch->config_gpio();
+        }
+        for (unsigned i = 0; i < n_abs; i++) {
+            gk3_abs_state s;
+            gk3_memset(&s, 0, sizeof(s));
+            EFI_STATUS st = errs[i] > 20 ? EFI_NOT_READY : ap[i]->get_state(ap[i], &s);
+            if (st == EFI_SUCCESS) {
+                if (s.x == last[i].x && s.y == last[i].y && s.buttons == last[i].buttons)
+                    continue;
+                /* 屏幕上只打按下 / 抬起，移动只进文件：免得把提示刷走 */
+                if (n_ev++ < 2000)
+                    (n_ev <= 60 ? gk3_logf : gk3_logd)(
+                        "abs t=%llu ms src=%u x=%llu y=%llu z=%llu buttons=0x%x\n",
+                        (unsigned long long)(gk3_us_since(t) / 1000u), i, (unsigned long long)s.x,
+                        (unsigned long long)s.y, (unsigned long long)s.z, s.buttons);
+                last[i] = s;
+            } else if (st != EFI_NOT_READY && ++errs[i] == 1) {
+                gk3_logf("  abs src %u: GetState: %s\n", i, gk3_efi_strerror(st));
+            }
+        }
+        for (unsigned i = 0; i < n_rel; i++) {
+            gk3_rel_state s;
+            gk3_memset(&s, 0, sizeof(s));
+            unsigned e = TOUCH_SRC + i;
+            EFI_STATUS st = errs[e] > 20 ? EFI_NOT_READY : rp[i]->get_state(rp[i], &s);
+            if (st == EFI_SUCCESS) {
+                if ((s.dx || s.dy || s.left || s.right) && n_ev++ < 2000)
+                    gk3_logd("rel t=%llu ms src=%u dx=%d dy=%d dz=%d left=%u right=%u\n",
+                             (unsigned long long)(gk3_us_since(t) / 1000u), i, s.dx, s.dy, s.dz, s.left, s.right);
+            } else if (st != EFI_NOT_READY && ++errs[e] == 1) {
+                gk3_logf("  rel src %u: GetState: %s\n", i, gk3_efi_strerror(st));
+            }
+        }
+        gk3_bs->Stall(10000);
+        unsigned sec = (unsigned)(gk3_us_since(t) / 1000000u);
+        if (sec && sec % 5 == 0 && sec != hb) {
+            hb = sec;
+            gk3_logf("touchscan: %u s, events so far %u\n", sec, n_ev);
+        }
+    }
+    gk3_logf("touchscan.end events=%u\n", n_ev);
+    gk3_logf("TOUCH RESULT: abs_handles=%u rel_handles=%u events=%u\n", n_abs, n_rel, n_ev);
+    /* 扫描窗口不该吃掉后面各步的看门狗余量 */
+    gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
 }
 
 /* ------------------------------------------------------------------ 3. 固件 */
@@ -937,6 +1156,52 @@ static void step_display(void)
     gk3_logf("cjk_test OutputString: %s\n", gk3_efi_strerror(st));
 }
 
+/* ------------------------------------------------------------------ 7bis. ACPI BGRT（开机 Logo 能不能原位重绘） */
+static const EFI_GUID guid_acpi20 = {0x8868e871, 0xe4f1, 0x11d3, {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}};
+
+static void step_bgrt(void)
+{
+    const uint8_t *rsdp = NULL;
+    sect("acpi (BGRT)");
+    for (UINTN i = 0; i < gk3_st->NumberOfTableEntries && i < 64; i++)
+        if (gk3_guid_eq(&gk3_st->ConfigurationTable[i].VendorGuid, &guid_acpi20))
+            rsdp = gk3_st->ConfigurationTable[i].VendorTable;
+    if (!rsdp || gk3_memcmp(rsdp, "RSD PTR ", 8)) {
+        gk3_logf("BGRT RESULT: no ACPI 2.0 RSDP\n");
+        return;
+    }
+    const uint8_t *xsdt = (const uint8_t *)(UINTN)gk3_le64(rsdp + 24);
+    if (!xsdt || gk3_memcmp(xsdt, "XSDT", 4)) {
+        gk3_logf("BGRT RESULT: no XSDT (rsdp rev %u)\n", rsdp[15]);
+        return;
+    }
+    uint32_t n = (gk3_le32(xsdt + 4) - 36) / 8;
+    char sigs[512];
+    size_t o = 0;
+    const uint8_t *bgrt = NULL;
+    for (uint32_t i = 0; i < n && i < 64 && o < sizeof(sigs) - 8; i++) {
+        const uint8_t *t = (const uint8_t *)(UINTN)gk3_le64(xsdt + 36 + 8 * i);
+        if (!t)
+            continue;
+        o += (size_t)gk3_snprintf(sigs + o, sizeof(sigs) - o, "%c%c%c%c ", t[0], t[1], t[2], t[3]);
+        if (!gk3_memcmp(t, "BGRT", 4))
+            bgrt = t;
+    }
+    gk3_logf("acpi tables (%u): %s\n", n, sigs);
+    if (!bgrt) {
+        gk3_logf("BGRT RESULT: absent\n");
+        return;
+    }
+    const uint8_t *img = (const uint8_t *)(UINTN)gk3_le64(bgrt + 40);
+    gk3_logf("BGRT RESULT: present ver=%u status=0x%x type=%u image=%p offset=%u,%u\n", gk3_le16(bgrt + 36),
+             bgrt[38], bgrt[39], (const void *)img, gk3_le32(bgrt + 48), gk3_le32(bgrt + 52));
+    if (img && img[0] == 'B' && img[1] == 'M')
+        gk3_logf("BGRT image: BMP %dx%d bpp=%u size=%u\n", (int32_t)gk3_le32(img + 18), (int32_t)gk3_le32(img + 22),
+                 gk3_le16(img + 28), gk3_le32(img + 2));
+    else if (img)
+        gk3_logf("BGRT image: not a BMP (starts %02x %02x)\n", img[0], img[1]);
+}
+
 /* ------------------------------------------------------------------ 8. 内存图 */
 
 static const char *mem_type(UINT32 t)
@@ -1158,6 +1423,22 @@ static void finish(void)
     }
     if (g_logdir)
         g_logdir->Close(g_logdir);
+    if (opt_flush) {
+        UINTN n = 0, ok = 0;
+        EFI_HANDLE *hs = NULL;
+        gk3_handles(&gk3_guid_block_io, &n, &hs);
+        for (UINTN i = 0; i < n; i++) {
+            EFI_BLOCK_IO_PROTOCOL *b = NULL;
+            if (EFI_ERROR(gk3_bs->HandleProtocol(hs[i], (EFI_GUID *)&gk3_guid_block_io, (void **)&b)) || !b ||
+                !b->Media || !b->Media->MediaPresent || b->Media->ReadOnly)
+                continue;
+            if (!EFI_ERROR(b->FlushBlocks(b)))
+                ok++;
+        }
+        gk3_free(hs);
+        gk3_screenf("flush: FlushBlocks OK on %llu of %llu BlockIo handles\n", (unsigned long long)ok,
+                    (unsigned long long)n);
+    }
     if (opt_noreset) {
         gk3_screenf("noreset=1: returning EFI_SUCCESS to the boot manager (debug only)\n");
         return;
@@ -1191,9 +1472,11 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     step_boot("boot_a");
     step_boot("boot_b");
     step_display();
+    step_bgrt();
     step_memmap();
     step_protocols();
     step_loadimage();
+    step_touch();       /* 放最后：复位前停留时结果还留在屏幕上 */
     finish();
     return EFI_SUCCESS;     /* 只有 noreset=1 走到这里 */
 }
