@@ -147,7 +147,22 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 
 开发机没装 Windows，用 Windows ADK 10.1.28000 WinPE 加载项里的 ARM64 `bootaa64.efi`（即 `bootmgfw.efi`，3,120,648 字节）放到 ESP 的 `\EFI\Microsoft\Boot\bootmgfw.efi`：gk3boot 菜单里出现"启动 Windows"，经 OneShot 冷复位后由 systemd-boot 拉起，停在 Windows Boot Manager 的报错页（`0xc000000f`，没有 BCD），即启动管理器已经在跑。"ego 不能 chain load"在 BIOS 2.16 上不成立。
 
-**未查清**：之后每次开机都进这个报错页、回不了 Android，删掉 `bootmgfw.efi` 才恢复。systemd-boot 读到 OneShot 就会删掉它（`boot.c:1637-1640`，属性与 gk3boot 写入时一致），所以原因可能在固件的华为钩子（HwBcdOneKey 会在启动 bootmgfw 时读 BCD 和 `BOOTSTAT.DAT`），也可能是某个变量；下次用探针读 `LoaderEntryOneShot`、`BootNext`、`BootOrder` 查清。gk3boot 直接链式加载不写 OneShot，但同样经过那个钩子。
+**未查清**：之后每次开机都进这个报错页、回不了 Android，删掉 `bootmgfw.efi` 才恢复。
+
+12-09 排除了固件：BIOS 2.16 全部模块里只有 HwBcdOneKey 含 `\EFI\Microsoft` 路径。它在 ReadyToBoot 时把 `gBS->StartImage` 换成自己的函数（`0x28dc` 写 BootServices+0xD0，替换函数 `0x26d4`），只在被启动的镜像是 `bootmgfw.efi` 或 `\EFI\Boot\bootaa64.efi`（`0x1968`）且 BCD 检查不过时改去 WINPE 卷（`0x2094` → `0x2394`），其余一律调原来的 `StartImage`，不会自己去拉 bootmgfw。QcomBds 里没有 bootmgfw 字符串。开发机 NVRAM 里唯一的 `Boot0000`（"Windows Boot Manager(PCIe-8 SSD 512GB)"）实读只到 `HD(1, GPT, 825eaf3a-…, 0x800, 0x96000)`，即 ESP，没有文件节点，启动它时 QcomBds 补上 `\EFI\BOOT\BOOTAA64.EFI`（boot-entry-design F5）。所以那次循环只能是 systemd-boot 自己选了 `auto-windows`：要么是某个 `LoaderEntry*` 变量，要么是 gk3boot 的双系统逻辑在 bootmgfw 出现后生效（写 OneShot、或"默认 Windows"时关机后转去 Windows）。具体是哪一条还没实测。
+
+### ⑨ Visor 作外层引导器的试用（12-09）
+
+协作者提议让 gk3boot 只启动 Android、选系统交给外层的 [Visor](https://github.com/IO-ZetZor/Visor-BootManager)。原版（ed4ddb9）在本机画面正常，但音量键、电源键、触摸都不能用：它的横排布局用左右键换条目，上下键只在条目行和电源图标行之间切焦点；电源键报的 `0x0102` 不当确认；触摸不调华为的启动协议。给它打的补丁在 org fork 的 [`gaokun3` 分支](https://github.com/gaokun3-dev/Visor-BootManager/tree/gaokun3)：
+
+- `autoboot` 时先读 PMIC 电平（与 ⑤ 同一套），按住任一音量键就显示菜单；
+- `0x0102` 当回车；上下键在全部条目和电源动作之间环形移动；
+- 菜单要显示时才启动华为触摸，用触摸屏自己的那个 AbsolutePointer；
+- 本机 `GetState` 没有新数据也返回成功（见附节），Visor 原来"读到成功就一直读"的循环会卡死整个菜单，改成状态不变就停。
+
+实测：sd-boot `timeout menu-hidden`、默认项指向 Visor，Visor `autoboot=1`。不按键时 Visor 在 0.14 s 交给 gk3boot；开机后按住音量下，Visor 显示菜单，触摸在菜单出现前已启动好（GUI 初始化约 0.7 s，只在显示菜单时发生）；音量键、电源键、触摸都能用。
+
+要注意的 Visor 行为：默认的 `selfheal` 会新建 `Boot####` 并改写 `BootOrder`，本机要写 `selfheal=0`；`LoaderConfigTimeoutOneShot=menu-force` 只改 timeout，压不住 `autoboot=1`（`src/core/main.c:615`）；`boot.conf` 写了 `timeout` 就忽略 NVRAM 的 `LoaderConfigTimeout`；条目 ID 由名字推出（如 `android`），与 systemd-boot 的文件名不同。
 
 ### ④ 黑屏时长
 
