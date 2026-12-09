@@ -18,6 +18,8 @@ BOOT_VERSION ?= dev
 # 同版发布时才改成 1；改了要连同版本串一起变（.version 只跟 BOOT_VERSION，这里改了请先 make clean）
 DISPATCH_DEFAULT ?= 0
 EFIINC   ?= /usr/include/efi
+# 菜单的字形来源（Debian 包 unifont）；efi/boot/mkfont.py 只挑菜单用到的字
+UNIFONT  ?= /usr/share/unifont/unifont.hex
 EFILIB   ?= /usr/lib
 CC       := gcc
 LD       := ld
@@ -64,7 +66,7 @@ $(B)/probe/%.o: $(GK3)/efi/probe/%.c $(GK3)/efi/lib/gk3efi.h $(GK3)/efi/probe/ch
 
 $(B)/boot/%.o: $(GK3)/efi/boot/%.c $(GK3)/efi/lib/gk3efi.h $(GK3)/efi/boot/handoff.h $(GK3)/core/include/gk3core.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -I$(GK3)/efi/boot -DGK3BOOT_VERSION='"$(BOOT_VERSION)"' \
+	$(CC) $(CFLAGS) -I$(GK3)/efi/boot -I$(B)/boot -DGK3BOOT_VERSION='"$(BOOT_VERSION)"' \
 	    -DGK3BOOT_DISPATCH_DEFAULT=$(DISPATCH_DEFAULT) -c $< -o $@
 
 # 版本串变了就重编 gk3boot.c（版本进二进制，也进 cmdline）：.version 只在内容变时才换 mtime
@@ -74,7 +76,13 @@ $(B)/boot/.version: FORCE_BOOT_VERSION
 FORCE_BOOT_VERSION:
 $(B)/boot/gk3boot.o: $(B)/boot/.version
 
-$(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(LIB_OBJ) $(CORE_OBJ)
+$(B)/boot/font_gen.h: $(GK3)/efi/boot/mkfont.py $(GK3)/efi/boot/menu.c
+	@mkdir -p $(dir $@)
+	python3 $< $(UNIFONT) $(GK3)/efi/boot/menu.c > $@.tmp && mv $@.tmp $@
+$(B)/boot/menu.o: $(B)/boot/font_gen.h $(GK3)/efi/boot/menu.h
+$(B)/boot/gk3boot.o: $(GK3)/efi/boot/menu.h
+
+$(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(B)/boot/menu.o $(LIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 $(B)/qemu/%.o: $(GK3)/qemu/%.c $(GK3)/efi/lib/gk3efi.h

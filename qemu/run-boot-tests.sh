@@ -63,6 +63,9 @@
 #                 #1 删掉 → 改写成 gk3-windows.conf → 预置 → Android；#2 set_default=android → 删变量、不预置；
 #                 #3 冷开机 → loader.conf 默认 → 入口 → Android
 #   dual-sdmenu   next=sdboot-menu（+ clean_poweroff）→ 清掉、返回 EFI_SUCCESS → systemd-boot 停在菜单上（不启动任何东西）
+# 启动菜单（efi/boot/menu.c；QEMU 里没有 PMIC 按不了音量键，用 gk3.menupick 当作选了某一项）：
+#   menu-windows  选 Windows → 入口直接链式加载 bootmgfw（不写 OneShot、不复位）→ 假 Windows 起来一次
+#   menu-poweroff 选关机 → 什么都不启动、QEMU 自己关掉
 set -uo pipefail
 cd "$(dirname "$0")/.."
 O=build/qemu-boot
@@ -79,7 +82,8 @@ if [ ${#SCEN[@]} -eq 0 ]; then
     SCEN=(linux-a linux-b force-a strictnx espfull badsha miscerr
           action-normal action-tries failopen-oneshot bcb-present vab-merging bcb-dispatch migrate exec-missing
           rab-normal rab-recovery
-          dual-preset dual-next dual-pending dual-setdef dual-sdmenu)
+          dual-preset dual-next dual-pending dual-setdef dual-sdmenu
+          menu-windows menu-poweroff)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools)
     [ -n "${BOOTIMG:-}" ] && [ -f "$BOOTIMG" ] && SCEN=(real "${SCEN[@]}")
@@ -762,6 +766,25 @@ EOF
             # next 清掉；clean_poweroff 作废（intent_dropped：slot 1 = android_pending、aux 2 = clean_poweroff）；streak 不加
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 0 --rec-next 0 \
                 --rec-flags 0 --rec-events 1 --rec-event intent_dropped:1:2 --rec-default-os 1 || r=1
+            [ $r = 0 ]; } ;;
+    menu-windows)
+        say "menu-windows：启动菜单选 Windows → 入口直接链式加载 bootmgfw（LoaderEntrySelected 仍是入口条目）"
+        fresh "$d" --windows --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --gk3boot-options "gk3.hold=1 gk3.menupick=windows" --gk3boot-entry gk3boot-android-a.conf && {
+            M=(--unchanged)
+            WIN_ID=gk3boot-android-a.conf win_run "$s" "$d" 1; } ;;
+    menu-poweroff)
+        say "menu-poweroff：启动菜单选关机 → 什么都不启动"
+        fresh "$d" --windows --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --gk3boot-options "gk3.hold=1 gk3.menupick=poweroff" --gk3boot-entry gk3boot-android-a.conf && {
+            r=0
+            $FX misc-get "$d/disk.img" "$d/manifest.json" "$d/misc-before-1.bin" || r=1
+            python3 qemu/qemu_run.py --code "$CODE" --disk "$d/disk.img" --vars "$d/vars.fd" --log "$d/serial-1.log" \
+                --timeout 600 || r=1
+            $FX misc-get "$d/disk.img" "$d/manifest.json" "$d/misc-after-1.bin" || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-WINDOWS booted\|GK3-FAKE-ANDROID booted' '$d/serial-1.log'" || r=1
+            t "QEMU 是入口关的机（不是超时）" grep -q '^# qemu exit=0' "$d/serial-1.log" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     *) echo "✗ 不认识的场景 $s"; false ;;
     esac

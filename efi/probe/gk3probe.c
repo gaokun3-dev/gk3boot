@@ -21,6 +21,7 @@
  *   gk3probe.touch=<秒>      触摸探测的时长，默认 0 = 不做，最大 30（期间要有人用手指点屏幕）
  *   gk3probe.touchstart=1   触摸探测前调用华为固件的触摸启动协议（见 step_touch 上方的说明；会让固件打开 I2C、
  *                           起 40 ms 定时器，读不到触点时再让它重配 GPIO 174）
+ *   gk3probe.pon=<秒>        最先做：按 ButtonsDxe 的读法直接读 PMIC 上三个键此刻的电平，持续这么久，默认 0 = 不做，最大 30
  *   gk3probe.flush=1        复位前对每个可写的 BlockIo 调一次 FlushBlocks（看日志文件冷复位后能不能留下来）
  *   gk3probe.connect=1      触摸探测找不到指针协议时，对全部句柄 ConnectController 后再找一次
  *                           （唯一不是只读的一步：会让固件给还没绑驱动的设备绑驱动）
@@ -45,7 +46,7 @@ extern const uint8_t gk3_child_pe_end[];
 
 static uint64_t T0;
 static unsigned n_err;
-static unsigned opt_hold = 3, opt_keyscan = 2000, opt_noreset = 0, opt_touch = 0, opt_connect = 0, opt_touchstart = 0, opt_flush = 0;
+static unsigned opt_hold = 3, opt_keyscan = 2000, opt_noreset = 0, opt_touch = 0, opt_connect = 0, opt_touchstart = 0, opt_flush = 0, opt_pon = 0;
 static EFI_LOADED_IMAGE_PROTOCOL *self_li;
 
 #define MS() ((unsigned long long)(gk3_us_since(T0) / 1000u))
@@ -130,11 +131,62 @@ static void step_header(void)
     opt_keyscan = parse_opt(opts, "gk3probe.keyscan=", 2000, 10000);
     opt_noreset = parse_opt(opts, "gk3probe.noreset=", 0, 1);
     opt_touch = parse_opt(opts, "gk3probe.touch=", 0, 30);
+    opt_pon = parse_opt(opts, "gk3probe.pon=", 0, 30);
     opt_connect = parse_opt(opts, "gk3probe.connect=", 0, 1);
     opt_touchstart = parse_opt(opts, "gk3probe.touchstart=", 0, 2);
     opt_flush = parse_opt(opts, "gk3probe.flush=", 0, 1);
     gk3_logf("options: hold=%u s keyscan=%u ms noreset=%u touch=%u s connect=%u\n", opt_hold, opt_keyscan, opt_noreset,
              opt_touch, opt_connect);
+}
+
+/* ------------------------------------------------------------------ 0bis. PMIC 按键电平（gk3probe.pon=<秒> 才做）
+ *
+ * 固件 ButtonsDxe（BIOS 2.16，5bd181db-…）不靠按下事件：每次轮询都读 PMIC 上按键此刻的电平、自己比前后状态。
+ * 它的状态快照函数（映像 RVA 0x3c50）依次读：
+ *   电源键  PwrOn 协议（9ba45b66-…）第 0x18 号函数 (0, 0, &b)
+ *   音量减  同一函数 (0, 1, &b)（高通 PMIC 的 RESIN）
+ *   音量加  PmicGpio 协议（4bc5c6d7-…）第 0x38 号函数 (1, 5, 0, &b)，b != 1 算按下（RVA 0x36c4，表在 0x6944 / 0x694c）
+ * 参数含义是从反汇编推的，这一步就是上机核对：照原样调、把原始值全记下来。 */
+
+static const EFI_GUID guid_pmic_pwron = {0x9ba45b66,0xefa4,0x441c,{0xa3,0xe4,0xed,0x22,0x24,0x78,0x6b,0xe2}};
+static const EFI_GUID guid_pmic_gpio = {0x4bc5c6d7,0x4ca4,0x8835,{0xd1,0xbc,0xd2,0x9c,0xc2,0x02,0x5d,0x4a}};
+typedef EFI_STATUS (EFIAPI *pon_rt_fn)(UINT32 pmic, UINT32 irq, BOOLEAN *on);
+typedef EFI_STATUS (EFIAPI *gpio_rd_fn)(UINT32 pmic, UINT32 gpio, UINT32 kind, UINT8 *val);
+
+static void step_pon(void)
+{
+    void *pwron = NULL, *gpio = NULL;
+    sect("pmic key levels (ButtonsDxe's own reads)");
+    EFI_STATUS a = gk3_bs->LocateProtocol((EFI_GUID *)&guid_pmic_pwron, NULL, &pwron);
+    EFI_STATUS b = gk3_bs->LocateProtocol((EFI_GUID *)&guid_pmic_gpio, NULL, &gpio);
+    gk3_logf("pwron protocol: %s %p   gpio protocol: %s %p\n", gk3_efi_strerror(a), pwron, gk3_efi_strerror(b), gpio);
+    if (EFI_ERROR(a) || EFI_ERROR(b))
+        return;
+    pon_rt_fn rt = *(pon_rt_fn *)((uint8_t *)pwron + 0x18);
+    gpio_rd_fn rd = *(gpio_rd_fn *)((uint8_t *)gpio + 0x38);
+    gk3_log_sync();
+    gk3_screenf("pon: hold / release vol-down and vol-up now (%u s). Do NOT hold power.\n", opt_pon);
+    unsigned last = ~0u, n = 0;
+    uint64_t t = gk3_ticks();
+    while (gk3_us_since(t) / 1000000u < opt_pon && n < 200) {
+        BOOLEAN pw = 2, vd = 2;
+        UINT8 vu = 0xee;
+        EFI_STATUS s0 = rt(0, 0, &pw), s1 = rt(0, 1, &vd), s2 = rd(1, 5, 0, &vu);
+        unsigned cur = (unsigned)pw | (unsigned)vd << 8 | (unsigned)vu << 16 | (unsigned)(EFI_ERROR(s0) | EFI_ERROR(s1) << 1 | EFI_ERROR(s2) << 2) << 24;
+        if (cur != last) {
+            n++;
+            gk3_logf("pon t=%llu ms power=%u(%s) vol-down=%u(%s) vol-up-raw=%u(%s)\n",
+                     (unsigned long long)(gk3_us_since(t) / 1000u), pw, gk3_efi_strerror(s0), vd, gk3_efi_strerror(s1),
+                     vu, gk3_efi_strerror(s2));
+            last = cur;
+        }
+        gk3_bs->Stall(20000);
+    }
+    uint64_t t1 = gk3_ticks();
+    BOOLEAN x;
+    for (int i = 0; i < 100; i++)
+        rt(0, 1, &x);
+    gk3_logf("pon.end changes=%u; 100 x vol-down read = %llu us\n", n, (unsigned long long)gk3_us_since(t1));
 }
 
 /* ------------------------------------------------------------------ 1. 按键（最先做：看 systemd-boot 之后 ConIn 里还剩什么） */
@@ -1462,6 +1514,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     gk3_log_init(LOG_CAP);
     gk3_screenf("\n");         /* systemd-boot 的菜单可能把光标留在行中间；只上屏幕，不进文件 */
     step_header();
+    if (opt_pon)
+        step_pon();
     step_keys();
     step_image();
     step_open_log();

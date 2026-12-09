@@ -1,6 +1,8 @@
 # gk3boot 单入口重构与启动链路整理
 
-本方案以"只保留一个 Android 启动入口"为主线，重新划分 systemd-boot 与 gk3boot 的职责，并一并收口第三方 Recovery、救援系统、开机菜单、开机画面衔接和 gk3boot 自身的更新。第 8 节是 2026-12-05 至 12-09 前置探针的实测结果，前面各节已经按它修订。
+本方案以"只保留一个 Android 启动入口"为主线，重新划分 systemd-boot 与 gk3boot 的职责，并一并收口第三方 Recovery、救援系统、开机菜单、开机画面衔接和 gk3boot 自身的更新。第 8 节是 2026-12-05 至 12-09 前置探针与菜单第一版的实测结果，前面各节已经按它修订。
+
+两条硬要求（用户 12-09）：**UI 要自明其意；绝不为菜单拖慢启动**——不按键时开机路径上不加任何等待。
 
 ## 1. 现状与问题
 
@@ -22,22 +24,21 @@ UEFI ──► systemd-boot（菜单 6–7 项）
 ## 2. 目标结构
 
 ```
-UEFI ──► systemd-boot（只负责选择操作系统，菜单隐藏）
-           ├── Windows                   （保持原样，不改变启动链度量）
-           └── Android ──► 固定路径 EFI/gk3boot/gk3boot.efi
-                             ├── 正常启动：自动选槽（损坏时切换另一槽）、按 BCB 分派
-                             ├── 开机窗口内按音量键或触摸屏幕：gk3boot 菜单（可触摸）
-                             │     └── Android / Windows / fastboot 执行端 / AOSP Recovery
-                             │         第三方 Recovery / 救援系统 / 系统菜单 / 关机
-                             └── 无法恢复时：屏显原因并返回 systemd-boot 菜单（保底进 Windows）
+UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启动 gk3boot）
+           └── 固定路径 EFI/gk3boot/gk3boot.efi
+                 ├── 开机时按住音量键：gk3boot 菜单（可触摸）
+                 │     └── Android / Windows / fastboot 执行端 / AOSP Recovery
+                 │         第三方 Recovery / 救援系统 / 更多启动项（systemd-boot 菜单）/ 关机
+                 ├── 默认 Android：自动选槽（损坏时切换另一槽）、按 BCB 分派
+                 ├── 默认 Windows：直接链式加载 bootmgfw（不冷复位）
+                 └── 无法恢复时：屏显原因并返回 systemd-boot 菜单
 ```
 
-**保留 systemd-boot，只用于选系统。** 固件只认 `EFI/BOOT/BOOTAA64.EFI`；如果让 gk3boot 取代 systemd-boot，就得由它接管 Windows 引导和多系统菜单，改动大、收益有限。"重启到 Windows"和默认系统继续经 `LoaderEntryOneShot` / `LoaderEntryDefault` 实现，Windows 始终由 systemd-boot 启动。若改由 gk3boot 直接加载 Windows，启动链度量会变，开了 BitLocker 的设备可能要恢复密钥。
+**保留 systemd-boot，但不再让它做选择。** 固件只认 `EFI/BOOT/BOOTAA64.EFI`，systemd-boot 留着当启动器和"更多启动项"菜单。`menu-hidden` 不行：它在启动时读 100 ms 按键，开机时按住的音量键会在这里被读走、弹出 systemd-boot 自己的菜单（第 8 节 ⑥）；`menu-disabled` 不读按键（`refs/systemd-v257/src/boot/boot.c:2923-2925`），而入口返回后照样显示菜单（`:2974-2975`），"更多启动项"不受影响。
 
-**systemd-boot 菜单隐藏后，按键叫不出来（第 8 节 ③）。** 所以没有键盘的用户进系统菜单、进 Windows，都只能经 gk3boot 菜单：
+**Windows 由 gk3boot 直接链式加载。** 用户装我们的系统的前提就是关掉 BitLocker（用户 12-09 定），启动链度量变了也无妨。这样默认 Windows 的用户也经 gk3boot，按住音量键同样能进菜单，而且不用为"转去 Windows"多走一次固件自检。默认系统因此要从 `LoaderEntryDefault`（systemd-boot 自己会读、会直接启动 Windows）挪进 GK3 记录，由 gk3boot 读；Android 里"重启到 Windows"同样改成写 GK3 记录的 `next=windows`、由 gk3boot 链式加载。本机固件拉得起 bootmgfw 已实测（第 8 节 ⑧）。
 
-- "Windows"：走现有的 `go_windows()`，写 `LoaderEntryOneShot` 后冷复位，由 systemd-boot 启动 Windows。不改变 Windows 的启动链；代价是多过一次固件自检（约 5 秒）。日常以 Windows 为默认的用户不走这条路。
-- "系统菜单"：走现有的 `next=sdboot-menu` 路径，返回 `EFI_SUCCESS`，systemd-boot 停在不倒计时的菜单上。
+"更多启动项"走现有的 `next=sdboot-menu` 路径，返回 `EFI_SUCCESS`，systemd-boot 停在不倒计时的菜单上。
 
 ## 3. Android 只保留一个条目
 
@@ -45,11 +46,11 @@ UEFI ──► systemd-boot（只负责选择操作系统，菜单隐藏）
 
 - **选槽与损坏切换**：当前槽的 `boot_x` 读不出或 SHA-1 校验不过时，自动切到另一槽（`gk3boot.c` 注释里原定由完整版实现，目前直接 fail-open）。
 - **多目标引导**：统一承接正常系统、AOSP Recovery（已有）、第三方 Recovery、fastboot 执行端和救援系统。
-- **开机菜单**（取代 `gk3boot-tools.conf`）：
-  - gk3boot 启动时先清空按键缓冲区，留出一个**从 gk3boot 启动开始计时**的窗口（1–2 秒），读取与校验 `boot_x` 的耗时算在窗口里。
-  - 呼出方式是窗口内**按一下**音量键（或键盘方向键），或者**触摸屏幕**。固件的按键驱动只在按下的瞬间产生一个事件，按住不放不会重复（第 8 节 ③），所以提示文字要写"按"，不能写"按住"。
-  - 触摸启动要 629 ms（第 8 节），必须放在窗口里与读取、校验 `boot_x` 一起算，不能另外排队。窗口长度在测出 `boot_x` 读取加校验的实际耗时后定。
-  - 菜单是大按钮，可触摸；音量上 / 下移动，电源键确认（扫描码见第 8 节 ①）。
+- **开机菜单**（取代 `gk3boot-tools.conf`；`efi/boot/menu.c`，已在开发机上跑通）：
+  - 呼出方式是**开机后按住音量键**：gk3boot 一启动就读一次 PMIC 上音量键此刻的电平（第 8 节 ⑤，约 13 µs），不按就照常启动，开机路径上没有任何等待。不用按键事件，是因为固件不会把 Logo 期间按下的键留给 gk3boot（第 8 节 ③）。
+  - 提示语只能写"开机后按住音量键"：按住音量下再按电源键，机器不开机（第 8 节 ⑦）。
+  - 菜单只列这一次走得通的项：recovery 要这一槽的 `boot_x` 带 recovery，刷机模式要 ESP 上有执行端，Windows 要有 bootmgfw。
+  - 中英双语（字形取自 GNU Unifont，构建时只挑用到的字），大按钮；音量上 / 下移动，电源键确认（扫描码见第 8 节 ①），也可直接点选。触摸只在菜单弹出后才启动（629 ms），映射用默认值就对。
   - 执行端仍可经 BCB 或从 Android 重启进入。
 - **清理历史遗留**：删除直连条目、ESP 上的内核副本、`gk3prev`、`.staged`、`gk3boot-tools.conf`；移除 HAL 对 `loader.conf` 的改写，以及 postinstall、执行端和两套安装器中同步 ESP 的逻辑；不再保留 `persist.vendor.gaokun3.gk3boot` 的 `off` 与 `observe` 模式（单入口之后没有直连条目可退）。
 - **重新设计 fail-open**：删掉直连条目后，fail-open 没有可跳的目标；只剩一个 Android 条目时，systemd-boot 的启动计数也不再起作用（计数用尽的条目仍是唯一匹配 `default` 的项）。改为由 gk3boot 自己处理可恢复的异常（换槽、进执行端）；确实起不来时在屏幕上显示原因，然后返回 `EFI_SUCCESS` 退回 systemd-boot 菜单，保证还能进 Windows，而不是冷复位后陷入启动循环。
@@ -81,7 +82,7 @@ UEFI ──► systemd-boot（只负责选择操作系统，菜单隐藏）
 
 1. **内核早期不清屏**：开启 `FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER`；Android 的 cmdline 去掉 `console=tty0`，执行端与救援系统保留，方便排障。收益最大、风险最小。
 2. **gk3boot 重绘固件 Logo**：经 GOP 按原坐标重绘 ACPI BGRT 里的 Logo（第 8 节 ②），仓库里不用存华为 Logo。菜单提示（如果保留）也画在这个画面上；提示文字的取舍在实机看过观感后定。
-3. **隐藏 systemd-boot 菜单**：`timeout menu-hidden`。实测不会撞上固件自检的按键（第 8 节 ③）。纯 Android 设备直接启用；双系统设备已有默认系统和"重启到 Windows"，加上 gk3boot 菜单里的"Windows"一项，也可以同步隐藏。
+3. **不显示 systemd-boot 菜单**：`timeout menu-disabled`（第 2 节）。双系统设备同样适用：Windows 由 gk3boot 启动，菜单里有"Windows"和"更多启动项"。
 4. **msm 沿用固件显示状态（降为可选）**：剩下的只是两次约 0.4 秒的黑屏一闪，收益小、风险大，等前三步做完再评估。若要做：在 linux-patches 的 android flavor 里，检测到固件已点亮屏幕时，msm 沿用现有状态（DPU 管线、双 DSI 的 PHY 与 PLL、IOMMU 映射、时钟与电源），面板跳过复位与初始化命令。两项风险：
    - **触摸会停在 I2C 模式**：固件每次开机都由 `TouchPanelInit` 先拉高 gpio174、再拉高 gpio99 复位触摸芯片，芯片因此以 I2C HID 模式启动；Android 的 `himax-spi` 能用，靠的是之后以 gpio174 低电平再重载一次芯片固件（[`patches/kernel/dts/0001-arm64-dts-gaokun3-drive-ts-mode-gpio174-low.patch`](https://github.com/gaokun3-dev/gaokun-android/blob/dev/patches/kernel/dts/0001-arm64-dts-gaokun3-drive-ts-mode-gpio174-low.patch)）。如果这次重载只来自面板复位，跳过面板复位后 Android 里触摸就会失灵。实现前要先确认 `himax-spi` 自己会不会复位芯片。
    - 判断能否沿用的条件必须保守，状态不确定就退回完整初始化。SurfaceFlinger 首次提交时会不会短暂闪烁，实现后上机确认。
@@ -128,7 +129,25 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 
 ### ③ 隐藏 systemd-boot 菜单后用按键呼出
 
-`timeout menu-hidden` 下：不按键时直接进 Android，Logo 一直停到内核接管；**看到 Logo 后按住音量下，叫不出菜单**，也没有触发固件自己的任何功能。原因是 systemd-boot 只在启动时等 100 ms 读一次按键事件（`refs/systemd-v257/src/boot/boot.c:2929`），而按下的那一个事件早在它之前就被消耗了。实际上要恰好在这 100 ms 里按下才行，做不到。
+`timeout menu-hidden` 下：不按键时直接进 Android，Logo 一直停到内核接管；**看到 Logo 后按住音量下，叫不出菜单**，也没有触发固件自己的任何功能。原因是 systemd-boot 只在启动时等 100 ms 读一次按键事件（`refs/systemd-v257/src/boot/boot.c:2929`），而按下的那一个事件早在它之前就被消耗了。实际上要恰好在这 100 ms 里按下才行，做不到；Logo 期间连按要试好几次开机才能撞上一次。同理，Logo 期间按下的键也留不到 gk3boot 读，按键事件做不了呼出方式。
+
+### ⑤ PMIC 上音量键的电平可以直接读
+
+固件按键驱动 ButtonsDxe（`5bd181db-…`）不靠按下事件：它每次轮询都读 PMIC 上按键此刻的电平、自己比前后状态。照它的读法（反汇编见 `menu.c` 与 `gk3probe.c` 的 `step_pon`）：PwrOn 协议（`9ba45b66-…`）第 0x18 号函数读电源键（参数 0, 0）和音量下（RESIN，参数 0, 1）；PmicGpio 协议（`4bc5c6d7-…`）第 0x38 号函数读音量上（参数 1, 5, 0，值不为 1 算按下）。`gk3probe.pon` 上机核对：两个键各自按住、同时按住都读得对，一次约 13 µs。
+
+### ⑥ 按住的音量键会被 menu-hidden 的 systemd-boot 读走
+
+按住音量上开机，弹出的是 systemd-boot 自己的菜单（按住的那一下在它的 100 ms 里变成了一个按键事件）；同样操作音量下那一次没被读走，进了 gk3boot 菜单。所以要用 `menu-disabled`。
+
+### ⑦ 按住音量下时按电源键不开机
+
+两个音量键单独按住开机都不触发固件热键（不进 BIOS 设置、不出 F12 菜单）；但按住音量下再按电源键，机器不开机，只能先开机再按住。
+
+### ⑧ 本机固件能链式加载 Windows 启动管理器
+
+开发机没装 Windows，用 Windows ADK 10.1.28000 WinPE 加载项里的 ARM64 `bootaa64.efi`（即 `bootmgfw.efi`，3,120,648 字节）放到 ESP 的 `\EFI\Microsoft\Boot\bootmgfw.efi`：gk3boot 菜单里出现"启动 Windows"，经 OneShot 冷复位后由 systemd-boot 拉起，停在 Windows Boot Manager 的报错页（`0xc000000f`，没有 BCD），即启动管理器已经在跑。"ego 不能 chain load"在 BIOS 2.16 上不成立。
+
+**未查清**：之后每次开机都进这个报错页、回不了 Android，删掉 `bootmgfw.efi` 才恢复。systemd-boot 读到 OneShot 就会删掉它（`boot.c:1637-1640`，属性与 gk3boot 写入时一致），所以原因可能在固件的华为钩子（HwBcdOneKey 会在启动 bootmgfw 时读 BCD 和 `BOOTSTAT.DAT`），也可能是某个变量；下次用探针读 `LoaderEntryOneShot`、`BootNext`、`BootOrder` 查清。gk3boot 直接链式加载不写 OneShot，但同样经过那个钩子。
 
 ### ④ 黑屏时长
 
@@ -141,4 +160,4 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 1. 调华为私有协议 `8d59d323-c654-4ae7-7b15-f25904992a42` 的启动函数（接口第 2 个字段）：打开 I2C、读 HID 描述符、起 40 ms 轮询定时器。**实测耗时 629 ms**。接口第 1 个字段的最低字节是"已启动"标记，重复调用无害。
 2. 紧接着调同一协议的 GPIO 函数（接口第 3 个字段，无参数）：把 gpio174 拉低。只做第 1 步时只能收到一份报告，之后芯片不再送数据。
 
-之后 `GetState` 返回的 `ActiveButtons` 为 `0x7` 表示按下、`0x4` 表示抬起。注意本机固件在没有新数据时 `GetState` 也返回 `EFI_SUCCESS`（规范要求 `EFI_NOT_READY`），要靠比较前后状态判断有没有新触点。以上来自对 BIOS 2.16 的 `I2cTouchPanel`（`8c88da42-7ca9-40b6-9fd3-473b8a77cc5a`）与 `TouchPanelInit` 的反汇编，并已在开发机上验证。坐标与屏幕像素的对应关系还没校准，在菜单的第一版里用屏幕上的目标实测。
+之后 `GetState` 返回的 `ActiveButtons` 为 `0x7` 表示按下、`0x4` 表示抬起。注意本机固件在没有新数据时 `GetState` 也返回 `EFI_SUCCESS`（规范要求 `EFI_NOT_READY`），要靠比较前后状态判断有没有新触点。以上来自对 BIOS 2.16 的 `I2cTouchPanel`（`8c88da42-7ca9-40b6-9fd3-473b8a77cc5a`）与 `TouchPanelInit` 的反汇编，并已在开发机上验证。坐标与屏幕像素的对应关系：菜单第一版用默认映射（触摸 x/y 线性对应 GOP 横屏的 x/y），实机点哪项就选中哪项。

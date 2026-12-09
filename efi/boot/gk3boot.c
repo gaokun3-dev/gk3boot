@@ -48,10 +48,15 @@
  *                     缺省取自己条目名里的 -android-<x>，再没有就是 a
  *   gk3.mid=<32 位十六进制>  fail-open 时只认这个 machine-id 的直连条目（缺省：在 \loader\entries 里自己找）
  *   gk3.hold=<秒>     fail-open 复位前在屏幕上停多久，缺省 5，最大 30
+ *   gk3.touchmap=<0-7>  启动菜单的触摸坐标映射（menu.h），缺省 0
+ *   gk3.menudebug=0|1   启动菜单底部显示触摸原始坐标（校准 touchmap 用）
+ *   gk3.menupick=<项>   不画菜单、当作选了这一项（android|recovery|fastboot|windows|sdboot|poweroff；QEMU 场景用，
+ *                       QEMU 里没有 PMIC，按不了音量键）
  */
 #include "gk3efi.h"
 
 #include "handoff.h"
+#include "menu.h"
 
 #ifndef GK3BOOT_VERSION
 #define GK3BOOT_VERSION "dev"
@@ -82,12 +87,16 @@ static struct {
     char action[12];           /* gk3.action：fastboot / menu，空 = 不直接进执行端 */
     bool fbtcp;                /* gk3.fbtcp=1 */
     char initrd[96];           /* gk3.initrd：ESP 上的 initrd 路径（第三方 recovery），空 = 用 boot_x 自带的 */
-} opt = {false, GK3BOOT_DISPATCH_DEFAULT, -1, -1, 5, "", "", false, ""};
+    unsigned touchmap;         /* gk3.touchmap */
+    bool menudebug;            /* gk3.menudebug=1 */
+    int menupick;              /* gk3.menupick：-1 = 没给 */
+} opt = {false, GK3BOOT_DISPATCH_DEFAULT, -1, -1, 5, "", "", false, "", 0, false, -1};
 
 static unsigned g_hint;                /* 生效的 hint */
 static unsigned g_target;              /* fail-open 写 OneShot 用的目标槽：先是 hint，选完槽后是要启动的槽 */
 static char g_serial[64];              /* SMBIOS的整机序列号（step_serial），最长63个字符，与gk3-fastbootd的G.serial相同；空 = 不传 */
 static bool g_fox;                     /* gk3.initrd 给了：这一趟是启动 ESP 上的第三方 recovery（不碰 BCB / tries） */
+static bool g_menu;                    /* 开机时按住了音量键：动作模式里在分派之前弹启动菜单 */
 
 #define MS() ((unsigned long long)(gk3_us_since(T0) / 1000u))
 #define MSF(us) (unsigned long long)((us) / 1000u), (unsigned long long)((us) / 100u % 10u)
@@ -423,6 +432,23 @@ static void step_header(void)
         if (!ip[0])
             fail_open("options", "gk3.initrd= is empty");
         gk3_memcpy(opt.initrd, ip, gk3_strlen(ip) + 1);
+    }
+    if (opt_get(opts, "gk3.touchmap=", v, sizeof(v))) {
+        if (v[0] < '0' || v[0] > '7' || v[1])
+            fail_open("options", "gk3.touchmap=%s is not 0-7", v);
+        opt.touchmap = (unsigned)(v[0] - '0');
+    }
+    if (opt_get(opts, "gk3.menudebug=", v, sizeof(v))) {
+        if ((b = opt_bool(v)) < 0)
+            fail_open("options", "gk3.menudebug=%s is not 0|1", v);
+        opt.menudebug = b;
+    }
+    if (opt_get(opts, "gk3.menupick=", v, sizeof(v))) {
+        for (int p = 0; p < GK3_PICK_COUNT && opt.menupick < 0; p++)
+            if (!str_cmp(v, gk3_pick_name((gk3_pick)p)))
+                opt.menupick = p;
+        if (opt.menupick < 0)
+            fail_open("options", "gk3.menupick=%s is not a menu item", v);
     }
     g_fox = opt.initrd[0] != 0;
     if (g_fox && opt.action[0])
@@ -1123,6 +1149,43 @@ static void go_windows(gk3_intent why)
         gk3_bs->Stall(1000000);
 }
 
+/* 启动菜单选了 Windows：直接链式加载 bootmgfw（12-09 实测本机固件拉得起来），不写 OneShot、不冷重启。
+ * 用 ESP 句柄的设备路径拼上文件路径去 LoadImage（不从缓冲区加载）：bootmgfw 靠 LoadedImage 的 DeviceHandle / FilePath
+ * 找到自己所在的 ESP 和 BCD。前提是 BitLocker 关着（gk3boot 进了 Windows 的度量链）。只在失败或 Windows 返回时回来。 */
+static void chain_windows(void)
+{
+    const EFI_DEVICE_PATH_PROTOCOL *dev = self_li ? gk3_dp_of(self_li->DeviceHandle) : NULL;
+    size_t dl = gk3_dp_size(dev), fl = sizeof(kBootmgfw);
+    if (dl < 4) {
+        anomaly("menu: windows: no device path for the ESP; booting Android");
+        return;
+    }
+    dl -= 4;                                   /* 去掉结束节点 */
+    uint8_t *dp = gk3_alloc(dl + 4 + fl + 4);
+    if (!dp)
+        return;
+    gk3_memcpy(dp, dev, dl);
+    uint8_t *f = dp + dl;
+    f[0] = 4, f[1] = 4, f[2] = (uint8_t)(4 + fl), f[3] = (uint8_t)((4 + fl) >> 8);   /* MEDIA_FILEPATH_DP */
+    gk3_memcpy(f + 4, kBootmgfw, fl);
+    f += 4 + fl;
+    f[0] = 0x7f, f[1] = 0xff, f[2] = 4, f[3] = 0;
+    EFI_HANDLE h = NULL;
+    EFI_STATUS st = gk3_bs->LoadImage(FALSE, gk3_image, (EFI_DEVICE_PATH_PROTOCOL *)dp, NULL, 0, &h);
+    gk3_free(dp);
+    if (EFI_ERROR(st)) {
+        anomaly("menu: windows: LoadImage(bootmgfw.efi): %s; booting Android", gk3_efi_strerror(st));
+        return;
+    }
+    gk3_logf("menu: windows: StartImage(bootmgfw.efi) (t=%llu ms)\n", MS());
+    gk3_log_close(&g_log);
+    /* 同固件 BDS 启动选项的 5 分钟（edk2 BmBoot.c:2148）；ExitBootServices 会关掉它 */
+    gk3_bs->SetWatchdogTimer(300, WATCHDOG_CODE, 0, NULL);
+    st = gk3_bs->StartImage(h, NULL, NULL);
+    gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
+    anomaly("menu: windows: bootmgfw.efi returned %s; booting Android", gk3_efi_strerror(st));
+}
+
 /* §4.9.3 e：默认是 Windows 时，交接前预置 OneShot = *-android-<x>.conf（通配：计数用完的入口条目照常排到最后，
  * boot.c:1771-1784 只做 fnmatch）。x 取这次要启动的槽（与设计稿的 hint 只在入口计数全用完、落到直连条目时有差别，
  * 那时落到正在跑的这个槽更稳）。失败只记异常：之后 Android 里的重启会落进 Windows，不挡这次启动。 */
@@ -1290,6 +1353,43 @@ static void commit_recovery(const gk3_bcb_info *bi, const gk3_disp_plan *dp)
     gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
 }
 
+/* ------------------------------------------------------------------ 2''. 启动菜单
+ *
+ * 只列这一次真的走得通的项：recovery 要这一槽的 boot_x 带 recovery，刷机模式要 ESP 上有执行端，Windows 要有 bootmgfw。
+ * 菜单里等人选，期间关掉自己的看门狗，选完重设。 */
+static bool executor_present(void)
+{
+    static CHAR16 path[160];
+    static const CHAR16 fn[] = u"fastboot.img";
+    if (!self_li || !gk3_image_dir(self_li->FilePath, path, sizeof(path) / sizeof(path[0]) - 16))
+        return false;
+    size_t n = gk3_strlen16(path);
+    for (size_t i = 0; i < sizeof(fn) / sizeof(fn[0]); i++)
+        path[n + i] = fn[i];
+    return !EFI_ERROR(gk3_file_exists(self_li->DeviceHandle, path));
+}
+
+static gk3_pick menu_pick(void)
+{
+    unsigned items = GK3_PICK_BIT(GK3_PICK_ANDROID) | GK3_PICK_BIT(GK3_PICK_SDBOOT) | GK3_PICK_BIT(GK3_PICK_POWEROFF);
+    if (!have_boot(g_slot) &&
+        boot_has(GK3_RD_FIRST_STAGE | GK3_RD_RECOVERY) == (GK3_RD_FIRST_STAGE | GK3_RD_RECOVERY))
+        items |= GK3_PICK_BIT(GK3_PICK_RECOVERY);
+    if (executor_present())
+        items |= GK3_PICK_BIT(GK3_PICK_FASTBOOT);
+    if (win_present())
+        items |= GK3_PICK_BIT(GK3_PICK_WINDOWS);
+    gk3_logf("menu: opened; items 0x%x (t=%llu ms)\n", items, MS());
+    if (opt.menupick >= 0) {
+        gk3_logf("menu: gk3.menupick=%s\n", gk3_pick_name((gk3_pick)opt.menupick));
+        return (items & GK3_PICK_BIT(opt.menupick)) ? (gk3_pick)opt.menupick : GK3_PICK_ANDROID;
+    }
+    gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
+    gk3_pick p = gk3_menu_run(items, opt.touchmap, opt.menudebug);
+    gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
+    return p;
+}
+
 /* ------------------------------------------------------------------ 2'. step_misc */
 
 static void step_misc(void)
@@ -1449,8 +1549,35 @@ static void step_misc(void)
             /* 写不进去：不回菜单（否则每次开机都停在菜单），照常往下走；内存里已清，rec_android 会再试着写 */
         }
         gk3_memcpy(rec_save, g_rec, GK3_REC_SIZE);
+        gk3_pick pick = g_menu ? menu_pick() : GK3_PICK_ANDROID;
+        switch (pick) {
+        case GK3_PICK_RECOVERY:
+            /* 同第三方 recovery 那条（g_fox）的约定：不碰 BCB、不扣 tries、不计 boot_streak；默认 Windows 时预置 OneShot */
+            g_recovery = true;
+            g_event = "menu-recovery";
+            dual.preset = dual.default_windows;
+            notable("menu: recovery -> boot_%c's recovery; BCB / tries / streak untouched", 'a' + g_slot);
+            gk3_free_pages(m, GK3_MISC_READ_SIZE);
+            return;
+        case GK3_PICK_WINDOWS:
+            chain_windows();                       /* 只在失败时回来：照常启动 Android */
+            break;
+        case GK3_PICK_SDBOOT:
+            dual.menu = true;
+            gk3_free_pages(m, GK3_MISC_READ_SIZE);
+            return;
+        case GK3_PICK_POWEROFF:
+            gk3_logf("menu: power off\n");
+            gk3_log_close(&g_log);
+            gk3_rt->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+            break;
+        default:
+            break;
+        }
         if (opt.action[0]) {
             why = opt.action;               /* gk3boot-tools.conf：用户在 systemd-boot 菜单里选的，不看分派开关、不碰 BCB */
+        } else if (pick == GK3_PICK_FASTBOOT) {
+            why = "fastboot";
         } else if (opt.dispatch) {
             /* recovery类请求：先看这一槽的boot_x带不带recovery（迁移之前的BCB只清不执行，不用看） */
             bool rab = false;
@@ -1664,6 +1791,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     gk3_log_init(LOG_CAP);
     gk3_lg.screen = false;      /* 模式定下来之前先不上屏幕（动作模式整个正常路径都不上） */
     step_header();
+    /* 只读一次 PMIC 电平；只在动作模式的正常入口上弹菜单（观察模式、第三方 recovery、gk3.action 条目都是专用入口） */
+    g_menu = !opt.observe && !g_fox && !opt.action[0] && (opt.menupick >= 0 || gk3_menu_held());
     step_serial();
     step_disk();
     step_misc();
