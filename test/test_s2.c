@@ -520,9 +520,6 @@ static void t_failed_skip(void)
     CHECK(s.trial_state == GK3_S2T_FAILED && s.trial_left == 0 && !strcmp(s.trial_ver, "V1") && s.trial_slot == 0 &&
           !strcmp(s.cur_ver, "V0") && nev(rec, &e) == 1 && e.code == GK3_EV_S2_TRIAL_FAILED && e.slot == 0 &&
           e.aux == GK3_S2F_BOOT_CORRUPT, "FAILED、left 0、trial_ver 保留、事件(slot a, aux 7)");
-    CHECK_STR(gk3_ev_name(GK3_EV_S2_TRIAL_FAILED), "s2_trial_failed");
-    CHECK_STR(gk3_ev_name(GK3_EV_S2_FALLBACK), "s2_fallback");
-    CHECK(GK3_EV_S2_TRIAL_FAILED == 15 && GK3_EV_S2_FALLBACK == 16, "事件码是盘上格式，不许重排");
 
     /* gk3_s1_scan_skip */
     gk3_rec_init(rec);

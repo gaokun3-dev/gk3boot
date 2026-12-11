@@ -1,4 +1,4 @@
-/* GK3 记录：CRC 判有效、迁移、分派计数、事件环。 */
+/* GK3 记录：CRC 判有效、迁移、分派计数、事件环、停用字段的清零、事件名。 */
 #include "t.h"
 
 void test_gk3rec(void)
@@ -104,4 +104,42 @@ void test_gk3rec(void)
     gk3_rec_seal(rec);
     CHECK_EQ(gk3_rec_validate(rec), GK3_ERANGE);
     CHECK_STR(gk3_ev_name(GK3_EV_WIPE_FAILED), "wipe_failed");
+
+    /* 停用的字段（旧 HAL 降级期间可能写入的双系统请求）：只清 flags bit2、21、22、360、361，别的字节一个不动 */
+    {
+        uint8_t z[GK3_REC_SIZE];
+        bool same = true;
+        gk3_rec_init(rec);
+        for (unsigned i = 0; i < 2044; i++)
+            rec[i] = (uint8_t)(i * 7 + 3);
+        gk3_put_le32(rec + 8, 0xffffffffu);
+        memcpy(z, rec, sizeof(z));
+        gk3_rec_clear_retired(rec);
+        CHECK(rec[21] == 0 && rec[22] == 0 && rec[360] == 0 && rec[361] == 0 && gk3_le32(rec + 8) == 0xfffffffbu,
+              "next_kind、next_slot、set_default、default_os 清零，flags 只清 bit2");
+        for (unsigned i = 0; i < GK3_REC_SIZE; i++)
+            if (i != 8 && i != 21 && i != 22 && i != 360 && i != 361 && rec[i] != z[i])
+                same = false;
+        CHECK(same, "其余字节（含 CRC）一个不动：不封签");
+        gk3_rec_init(rec);
+        gk3_rec_set_next(rec, GK3_NEXT_WINDOWS, 0);
+        gk3_rec_put_set_default_req(rec, GK3_SETDEF_WINDOWS);
+        gk3_rec_put_default_os(rec, GK3_OS_WINDOWS);
+        gk3_rec_set_flag(rec, GK3_REC_F_CLEAN_POWEROFF | GK3_REC_F_MIGRATED, true);
+        gk3_rec_clear_retired(rec);
+        gk3_rec_seal(rec);
+        gk3_rec_init(z);
+        gk3_rec_set_flag(z, GK3_REC_F_MIGRATED, true);
+        gk3_rec_seal(z);
+        CHECK(!memcmp(rec, z, sizeof(z)) && gk3_rec_next(rec, NULL) == GK3_NEXT_NONE && !gk3_rec_clean_poweroff(rec),
+              "旧 HAL 的 next=windows、set_default、clean_poweroff 全部作废，迁移标记保留");
+    }
+    /* 事件名（停用的 10–13 保留名字，便于看旧事件） */
+    CHECK_STR(gk3_ev_name(GK3_EV_TO_WINDOWS), "to_windows");
+    CHECK_STR(gk3_ev_name(GK3_EV_RECOVERY_LOOP), "recovery_loop");
+    CHECK_STR(gk3_ev_name(GK3_EV_S2_TRIAL_FAILED), "s2_trial_failed");
+    CHECK_STR(gk3_ev_name(GK3_EV_S2_FALLBACK), "s2_fallback");
+    CHECK_STR(gk3_ev_name((gk3_ev_code)17), "?");
+    CHECK(GK3_EV_RECOVERY_LOOP == 14 && GK3_EV_S2_TRIAL_FAILED == 15 && GK3_EV_S2_FALLBACK == 16,
+          "事件码是盘上格式，不许重排");
 }

@@ -1,5 +1,6 @@
 /* 双系统（S15，设计稿 §4.9.3 / §4.9.4）：GK3 记录新字段的逐字节 golden + 向后兼容、LoaderEntryDefault 分类、
- * gk3_dual_plan_default / gk3_dual_plan_boot 的规则表、mark-poweroff。 */
+ * gk3_dual_plan_default / gk3_dual_plan_boot 的规则表。这些接口已停用（gk3core.h），只剩第二级尚未删除的双系统代码
+ * 在用，随它一起删除；mark-poweroff（旧 HAL 用）已删除，它的用例一并去掉。 */
 #include "t.h"
 
 static uint32_t last_code(const uint8_t *rec, gk3_event *e)
@@ -171,37 +172,4 @@ void test_dual(void)
     gk3_rec_set_next(rec, GK3_NEXT_SDBOOT_MENU, 0);
     gk3_dual_plan_boot(rec, false, false, true, &db);
     CHECK(db.kind == GK3_DUAL_SDBOOT_MENU && db.dropped == 0, "sdboot-menu 不看待办与 Windows");
-
-    /* —— mark-poweroff —— */
-    gk3_rec_init(rec);
-    gk3_rec_put_default_os(rec, GK3_OS_WINDOWS);
-    CHECK(!gk3_rec_mark_poweroff(rec, "reboot") && !gk3_rec_mark_poweroff(rec, "reboot,bootloader") &&
-          !gk3_rec_mark_poweroff(rec, "shutdownx") && !gk3_rec_mark_poweroff(rec, NULL) && !gk3_rec_clean_poweroff(rec),
-          "重启 / 不像 shutdown 的值：不写");
-    CHECK(gk3_rec_mark_poweroff(rec, "shutdown,userrequested") && gk3_rec_clean_poweroff(rec), "关机 + 默认 Windows：置标记");
-    gk3_rec_init(rec);
-    gk3_rec_put_default_os(rec, GK3_OS_WINDOWS);
-    CHECK(gk3_rec_mark_poweroff(rec, "shutdown") && gk3_rec_mark_poweroff(rec, "shutdown,thermal"), "shutdown / thermal");
-    gk3_rec_init(rec);
-    gk3_rec_put_default_os(rec, GK3_OS_ANDROID);
-    CHECK(!gk3_rec_mark_poweroff(rec, "shutdown") && !gk3_rec_clean_poweroff(rec), "默认 Android：不写");
-    gk3_rec_put_set_default_req(rec, GK3_SETDEF_WINDOWS);
-    CHECK(gk3_rec_mark_poweroff(rec, "shutdown"), "缓存是 Android 但已请求改成 Windows（入口下次先应用请求）：写");
-    gk3_rec_init(rec);
-    gk3_rec_put_default_os(rec, GK3_OS_WINDOWS);
-    gk3_rec_put_set_default_req(rec, GK3_SETDEF_ANDROID);
-    CHECK(!gk3_rec_mark_poweroff(rec, "shutdown"), "缓存是 Windows 但已请求改回 Android：不写");
-    gk3_rec_put_set_default_req(rec, GK3_SETDEF_NONE);
-    gk3_rec_put_default_os(rec, GK3_OS_UNKNOWN);
-    CHECK(!gk3_rec_mark_poweroff(rec, "shutdown"), "缓存未知（入口还没在动作模式下跑过）：不写");
-
-    /* —— 端到端：关机 → 冷开机（入口先 plan_default 再 plan_boot）—— */
-    gk3_rec_init(rec);
-    gk3_rec_put_default_os(rec, GK3_OS_WINDOWS);
-    CHECK(gk3_rec_mark_poweroff(rec, "shutdown,userrequested"), "关机写标记");
-    gk3_dual_plan_default(rec, GK3_DEFVAR_WINDOWS, true, &dp);
-    gk3_dual_plan_boot(rec, dp.default_windows, true, false, &db);
-    CHECK(db.kind == GK3_DUAL_WINDOWS && !gk3_rec_clean_poweroff(rec), "冷开机 → Windows");
-    gk3_dual_plan_boot(rec, dp.default_windows, true, false, &db);
-    CHECK(db.kind == GK3_DUAL_ANDROID && db.preset_oneshot, "下一次（标记已清）→ Android + 预置：不会循环");
 }

@@ -12,8 +12,8 @@
 #define O_DISPVER 12
 #define O_SEQ 16
 #define O_STREAK 20
-#define O_NEXT_KIND 21
-#define O_NEXT_SLOT 22
+#define O_NEXT_KIND 21      /* 停用（位置保留）：旧的一次性意图 0=none 1=sdboot-menu 2=slot 3=windows */
+#define O_NEXT_SLOT 22      /* 停用（位置保留） */
 #define O_DISP_WHY 23
 #define O_DISP_SLOT 24
 #define O_DISP_COUNT 25
@@ -25,8 +25,8 @@
 #define O_MIG_REC 100
 #define MIG_REC_LEN 256
 #define O_BCB_SEEN 356
-#define O_SET_DEFAULT 360   /* S15 */
-#define O_DEFAULT_OS 361    /* S15 */
+#define O_SET_DEFAULT 360   /* 停用（位置保留）：旧的"设默认系统"请求 */
+#define O_DEFAULT_OS 361    /* 停用（位置保留）：旧的默认系统缓存 */
 #define O_EVENTS 1024
 #define EV_SIZE 16
 #define O_CRC (GK3_REC_SIZE - 4)
@@ -142,32 +142,13 @@ gk3_os gk3_rec_default_os(const uint8_t *rec)
 void gk3_rec_put_default_os(uint8_t *rec, gk3_os v) { rec[O_DEFAULT_OS] = (uint8_t)v; }
 bool gk3_rec_clean_poweroff(const uint8_t *rec) { return gk3_rec_flags(rec) & GK3_REC_F_CLEAN_POWEROFF; }
 
-bool gk3_rec_effective_default_windows(const uint8_t *rec)
+void gk3_rec_clear_retired(uint8_t *rec)
 {
-    switch (gk3_rec_set_default_req(rec)) {
-    case GK3_SETDEF_WINDOWS: return true;
-    case GK3_SETDEF_ANDROID: return false;
-    case GK3_SETDEF_NONE: break;
-    }
-    return gk3_rec_default_os(rec) == GK3_OS_WINDOWS;
-}
-
-bool gk3_rec_mark_poweroff(uint8_t *rec, const char *powerctl)
-{
-    /* sys.powerctl 的取值：shutdown[,原因] / reboot[,目标]（refs/lineage-system-core/init/reboot.cpp:885-898）。
-     * 只认 "shutdown" 或 "shutdown,…"：thermal 关机也算（之后冷开机照样该进默认系统） */
-    static const char k[] = "shutdown";
-    if (!powerctl)
-        return false;
-    for (size_t i = 0; i < sizeof(k) - 1; i++)
-        if (powerctl[i] != k[i])
-            return false;
-    if (powerctl[sizeof(k) - 1] != 0 && powerctl[sizeof(k) - 1] != ',')
-        return false;
-    if (!gk3_rec_effective_default_windows(rec))
-        return false;
-    gk3_rec_set_flag(rec, GK3_REC_F_CLEAN_POWEROFF, true);
-    return true;
+    rec[O_NEXT_KIND] = 0;
+    rec[O_NEXT_SLOT] = 0;
+    rec[O_SET_DEFAULT] = 0;
+    rec[O_DEFAULT_OS] = 0;
+    gk3_rec_set_flag(rec, GK3_REC_F_CLEAN_POWEROFF, false);
 }
 
 uint8_t gk3_rec_dispatch_enter(uint8_t *rec, gk3_bcb_kind why, uint8_t slot, const uint8_t digest[20])

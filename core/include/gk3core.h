@@ -309,13 +309,12 @@ uint8_t gk3_vab_effective(const gk3_vab *v, unsigned current_slot);
  *   0    magic "GK3R"（u32 0x52334B47）
  *   4    version u16 = 1
  *   6    size u16 = 2048
- *   8    flags u32：bit0 已迁移；bit1 回落中；bit2 clean_poweroff（S15：Windows 为默认时从 Android 关机，
- *        下次冷开机由入口转去 Windows，§4.9.3）
+ *   8    flags u32：bit0 已迁移；bit1 回落中；bit2 clean_poweroff（停用，位置保留：旧的"关机后转去 Windows"）
  *   12   dispatch_ver u32：迁移时的"分派版本"（§4.10）
  *   16   seq u32：事件序号计数
  *   20   boot_streak u8：连续未完成启动（入口 +1，开机完成清零）
- *   21   next_kind u8：一次性意图 0=none 1=sdboot-menu 2=slot 3=windows（S15）
- *   22   next_slot u8
+ *   21   next_kind u8（停用，位置保留）：旧的双系统一次性意图，取值 0=none 1=sdboot-menu 2=slot 3=windows
+ *   22   next_slot u8（停用，位置保留）
  *   23   dispatch_why u8（gk3_bcb_kind）
  *   24   dispatch_slot u8
  *   25   dispatch_count u8：同一份 BCB 连续进入次数（wipe 3 次上限，§4.3.4）
@@ -327,14 +326,16 @@ uint8_t gk3_vab_effective(const gk3_vab *v, unsigned current_slot);
  *   68   migrated_command[32]：原文
  *   100  migrated_recovery[256]：原文（截断）
  *   356  bcb_seen u32（见 gk3_rec_bcb_seen）
- *   360  set_default u8（S15）：一次性"设默认系统"请求 0=无 1=windows 2=android（HAL 应 Parts 请求写，入口消费后清零）
- *   361  default_os u8（S15）：默认系统的缓存 0=未知 1=android 2=windows（入口读 LoaderEntryDefault 后写，
- *        只在值变化时变；HAL 的 mark-poweroff 与 Parts 的显示读它 —— Android 不挂 efivarfs，§4.5）
+ *   360  set_default u8（停用，位置保留）：旧的一次性"设默认系统"请求 0=无 1=windows 2=android
+ *   361  default_os u8（停用，位置保留）：旧的默认系统缓存 0=未知 1=android 2=windows
  *   362  reserved[22]（全零）
  *   384  第二级版本块（384–528，布局见下面的"第二级版本块"一节；s2_magic 不对时整块视为空）
  *   529  reserved[...]（全零；v1 的老读者不看这些字节，老写者整份原样带过 ⇒ 扩字段不升版本）
  *   1024 events[GK3_EV_N]，每条 16 字节：seq u32 / code u16 / slot u8 / flags u8（bit0 已通知）/ aux u32 / reserved u32
  *   2044 crc32 u32 = CRC32(前 2044 字节)
+ * 停用的字段（flags bit2、21、22、360、361；事件码 10–13）不挪作他用：除了降级期间的旧 HAL 已没有新的写者，
+ * gk3_rec_clear_retired 把它们清零（旧 HAL 写入的请求因此作废）。第二级删除双系统代码之前仍读写它们，
+ * 见下面标"停用"的接口。
  */
 #define GK3_REC_MAGIC   0x52334B47u
 #define GK3_REC_VERSION 1u
@@ -346,7 +347,7 @@ typedef enum {
     GK3_EV_WIPE_FAILED, GK3_EV_REFUSED_MERGING, GK3_EV_BOOTLOOP, GK3_EV_NOSLOT,
     GK3_EV_MIGRATED,
     GK3_EV_BCB_IGNORED,     /* 分派开关关着时看到一份新的非空 BCB：只记录、不消费（aux = gk3_bcb_kind） */
-    /* —— S15 双系统（§4.9.3、§4.9.4）—— */
+    /* —— S15 双系统（§4.9.3、§4.9.4）；停用：不再产生，名字保留以便看旧事件 —— */
     GK3_EV_DEFAULT_RESET,   /* 10 LoaderEntryDefault 不是合法值（不是 Windows 条目 id），入口删掉了它（= 默认 Android） */
     GK3_EV_INTENT_DROPPED,  /* 11 双系统意图作废：aux = gk3_intent（哪一个），slot = gk3_drop_why（为什么） */
     GK3_EV_TO_WINDOWS,      /* 12 入口转去了 Windows：aux = gk3_intent（next=windows 还是 clean_poweroff） */
@@ -357,6 +358,7 @@ typedef enum {
     GK3_EV_S2_FALLBACK,     /* 16 第二级不是按记录直接加载的：slot = 0xFF，aux = GK3_S1W_EV_AUX(gk3.s1why)；第二级追加 */
 } gk3_ev_code;
 
+/* —— 停用的双系统接口（偏移 21、22、360、361 与 flags bit2）：只剩第二级尚未删除的双系统代码在用，随它一起删除 —— */
 typedef enum {
     GK3_NEXT_NONE = 0, GK3_NEXT_SDBOOT_MENU = 1, GK3_NEXT_SLOT = 2,
     GK3_NEXT_WINDOWS = 3,   /* S15：下一次开机去 Windows 一次（Parts "重启到 Windows"，§4.9.4） */
@@ -376,7 +378,7 @@ typedef enum {
 
 #define GK3_REC_F_MIGRATED    0x1u
 #define GK3_REC_F_IN_FALLBACK 0x2u  /* 上一次是回落启动：回落只在"进入"的那一次记事件、写 ESP 日志 */
-#define GK3_REC_F_CLEAN_POWEROFF 0x4u /* S15：Windows 为默认时从 Android 关机（vendor rc 的 on shutdown 写，入口消费） */
+#define GK3_REC_F_CLEAN_POWEROFF 0x4u /* 停用：旧的"Windows 为默认时从 Android 关机"（旧 HAL 的 on shutdown 写） */
 #define GK3_EVF_NOTIFIED      0x1u
 
 typedef struct {
@@ -411,30 +413,27 @@ void gk3_rec_set_boot_streak(uint8_t *rec, uint8_t v);
 /* +1，饱和在 255 */
 uint8_t gk3_rec_inc_boot_streak(uint8_t *rec);
 
+/* 停用：旧的一次性意图、set_default 请求与默认系统缓存（不认识的值读成 NONE / UNKNOWN）。只改调用方的缓冲区，不重算 CRC。 */
 gk3_next_kind gk3_rec_next(const uint8_t *rec, uint8_t *slot);
 void gk3_rec_set_next(uint8_t *rec, gk3_next_kind k, uint8_t slot);
-
-/* S15：set_default 请求 / 默认系统缓存（不认识的值读成 NONE / UNKNOWN）。只改调用方的缓冲区，不重算 CRC。 */
 gk3_setdef gk3_rec_set_default_req(const uint8_t *rec);
 void gk3_rec_put_set_default_req(uint8_t *rec, gk3_setdef v);
 gk3_os gk3_rec_default_os(const uint8_t *rec);
 void gk3_rec_put_default_os(uint8_t *rec, gk3_os v);
+bool gk3_rec_clean_poweroff(const uint8_t *rec);
+/* 把停用的字段清零：next_kind、next_slot、set_default、default_os 与 flags bit2（降级期间旧 HAL 写入的请求因此作废）。
+ * 其余字节不动；不封签。 */
+void gk3_rec_clear_retired(uint8_t *rec);
 
-/* 安装器写进 misc 的初始状态（gk3-misc init 与 Windows 安装器共用这一份）：
+/* 安装器写进 misc 的初始状态（gk3-misc init 与两个安装器共用这一份）：
  *   head = misc 偏移 0 起的 GK3_MISC_INIT_HEAD_SIZE 字节：BCB 清零 + bootloader_control（gk3_bcab_init_install）；
- *   rec  = misc 偏移 GK3_MISC_GK3_OFF 的 GK3 记录：gk3_rec_init + 在全零 BCB 上做首跑迁移，def 不是 NONE 时再放一个
- *          set_default 请求，最后 seal。
- * slot 0/1 是装进去的那一槽。两份都用 gk3_bcab_validate / gk3_rec_validate 自检过才返回 GK3_OK。 */
+ *   rec  = misc 偏移 GK3_MISC_GK3_OFF 的 GK3 记录：gk3_rec_init + 在全零 BCB 上做首跑迁移；s2ver 非 NULL 时再写
+ *          第二级版本块（cur_ver = s2ver，没有试启动，trial_slot = 0xFF），最后 seal。
+ * slot 0/1 是装进去的那一槽；s2ver 必须合 gk3_s2_ver_ok（不合规返回 GK3_EINVAL）。两份都用 gk3_bcab_validate /
+ * gk3_rec_validate 自检过才返回 GK3_OK。 */
 #define GK3_MISC_INIT_HEAD_SIZE (GK3_MISC_BCAB_OFF + GK3_MISC_BCAB_SIZE)
 gk3_err gk3_misc_build_install(uint8_t head[GK3_MISC_INIT_HEAD_SIZE], uint8_t rec[GK3_REC_SIZE], unsigned slot,
-                               gk3_setdef def);
-bool gk3_rec_clean_poweroff(const uint8_t *rec);
-/* "现在实际上默认是不是 Windows"：有 set_default 请求就按请求（入口下次运行时先应用它，§4.9.3 b），否则看缓存。
- * HAL 的 mark-poweroff 与 Parts 的显示都用这一条规则。 */
-bool gk3_rec_effective_default_windows(const uint8_t *rec);
-/* mark-poweroff（§4.9.3"冷开机进 Windows"）：sys.powerctl 以 "shutdown" 开头、且实际默认是 Windows ⇒ 置
- * clean_poweroff 并返回 true（调用方 seal + 写回）；否则什么都不改、返回 false。rec 必须是有效记录。 */
-bool gk3_rec_mark_poweroff(uint8_t *rec, const char *powerctl);
+                               const char *s2ver);
 
 /* 分派计数：同一份 BCB（摘要相同）就 +1 并返回新值，不同就重置为 1。 */
 uint8_t gk3_rec_dispatch_enter(uint8_t *rec, gk3_bcb_kind why, uint8_t slot, const uint8_t digest[20]);
@@ -644,7 +643,9 @@ bool gk3_s1_scan_skip(const uint8_t *rec, bool rec_ok, const gk3_s2req *req, con
 long gk3_s1_loadopts(const uint16_t *in, size_t in_chars, const char *s1ver, const char *ver, bool trial,
                      uint16_t why, uint16_t *out, size_t out_chars);
 
-/* ------------------------------------------------------------------ 双系统，只决定、不写盘 */
+/* ------------------------------------------------------------------ 双系统，只决定、不写盘
+ *
+ * 停用：只剩第二级尚未删除的双系统代码在用，随它一起删除（core/src/dual.c、test/test_dual.c）。 */
 
 /* LoaderEntryDefault 的值分三类：
  *   ABSENT   不存在 = 默认 Android（合法）
