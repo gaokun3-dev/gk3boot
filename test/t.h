@@ -67,6 +67,7 @@ void test_blk(void);
 void test_fuzz(void);
 void test_realmisc(void);
 void test_dual(void);
+void test_s2(void);
 void test_smbios(void);
 void test_ramdisk(void);
 

@@ -33,7 +33,8 @@
 
 _Static_assert(O_MIG_REC + MIG_REC_LEN <= O_BCB_SEEN, "GK3 记录字段重叠");
 _Static_assert(O_BCB_SEEN + 4 <= O_SET_DEFAULT, "GK3 记录字段重叠");
-_Static_assert(O_DEFAULT_OS + 1 <= O_EVENTS, "GK3 记录字段重叠");
+_Static_assert(O_DEFAULT_OS + 1 <= GK3_REC_S2_OFF, "GK3 记录字段与第二级版本块重叠");
+_Static_assert(GK3_REC_S2_END <= O_EVENTS, "第二级版本块与事件环重叠");
 _Static_assert(O_EVENTS + GK3_EV_N * EV_SIZE <= O_CRC, "事件环越界");
 
 gk3_err gk3_rec_validate(const uint8_t rec[GK3_REC_SIZE])
@@ -264,6 +265,8 @@ const char *gk3_ev_name(gk3_ev_code c)
     case GK3_EV_TO_WINDOWS: return "to_windows";
     case GK3_EV_DEFAULT_SET: return "default_set";
     case GK3_EV_RECOVERY_LOOP: return "recovery_loop";
+    case GK3_EV_S2_TRIAL_FAILED: return "s2_trial_failed";
+    case GK3_EV_S2_FALLBACK: return "s2_fallback";
     }
     return "?";
 }
