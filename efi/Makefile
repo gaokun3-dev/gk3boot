@@ -39,6 +39,9 @@ SECTIONS := -j .text -j .sdata -j .data -j .dynamic -j .rodata -j .rel -j .rela 
 CORE_SRC := $(wildcard $(GK3)/core/src/*.c)
 CORE_OBJ := $(patsubst $(GK3)/core/src/%.c,$(B)/core/%.o,$(CORE_SRC))
 LIB_OBJ  := $(B)/lib/gk3efi.o
+# 第一级与第二级共用：找盘与 misc 读写、Boot Loader Interface 变量与文件设备路径、按键电平（探针与 QEMU 测试用的假程序不链这几个）
+BOOTLIB_OBJ := $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(B)/lib/gk3keys.o
+LIB_HDR  := $(wildcard $(GK3)/efi/lib/*.h)
 
 # 夹具用的假内核总是有；探针（S4）、入口（S5）的源码在才编
 PROGS    := $(B)/gk3-fake-android.efi $(B)/gk3-fake-windows.efi
@@ -56,7 +59,7 @@ $(B)/core/%.o: $(GK3)/core/src/%.c $(GK3)/core/include/gk3core.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(B)/lib/%.o: $(GK3)/efi/lib/%.c $(GK3)/efi/lib/gk3efi.h $(GK3)/core/include/gk3core.h
+$(B)/lib/%.o: $(GK3)/efi/lib/%.c $(LIB_HDR) $(GK3)/core/include/gk3core.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -64,7 +67,7 @@ $(B)/probe/%.o: $(GK3)/efi/probe/%.c $(GK3)/efi/lib/gk3efi.h $(GK3)/efi/probe/ch
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DGK3PROBE_VERSION='"$(VERSION)"' -c $< -o $@
 
-$(B)/boot/%.o: $(GK3)/efi/boot/%.c $(GK3)/efi/lib/gk3efi.h $(GK3)/efi/boot/handoff.h $(GK3)/core/include/gk3core.h
+$(B)/boot/%.o: $(GK3)/efi/boot/%.c $(LIB_HDR) $(GK3)/efi/boot/handoff.h $(GK3)/core/include/gk3core.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -I$(GK3)/efi/boot -I$(B)/boot -DGK3BOOT_VERSION='"$(BOOT_VERSION)"' \
 	    -DGK3BOOT_DISPATCH_DEFAULT=$(DISPATCH_DEFAULT) -c $< -o $@
@@ -82,7 +85,7 @@ $(B)/boot/font_gen.h: $(GK3)/efi/boot/mkfont.py $(GK3)/efi/boot/menu.c
 $(B)/boot/menu.o: $(B)/boot/font_gen.h $(GK3)/efi/boot/menu.h
 $(B)/boot/gk3boot.o: $(GK3)/efi/boot/menu.h
 
-$(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(B)/boot/menu.o $(LIB_OBJ) $(CORE_OBJ)
+$(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(B)/boot/menu.o $(LIB_OBJ) $(BOOTLIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 $(B)/qemu/%.o: $(GK3)/qemu/%.c $(GK3)/efi/lib/gk3efi.h

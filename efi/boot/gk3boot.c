@@ -55,6 +55,9 @@
  */
 #include "gk3efi.h"
 
+#include "gk3bli.h"
+#include "gk3disk.h"
+#include "gk3keys.h"
 #include "handoff.h"
 #include "menu.h"
 
@@ -494,100 +497,33 @@ static void step_serial(void)
         gk3_logf("serialno: from SMBIOS type %u, %u chars\n", type, (unsigned)gk3_strlen(g_serial));
 }
 
-/* ------------------------------------------------------------------ 1. 本盘 + GPT（同探针 step_disk，设计稿 §4.2 第 1 步） */
+/* ------------------------------------------------------------------ 1. 本盘 + GPT（找盘规则在 efi/lib/gk3disk.c，第一级共用；设计稿 §4.2 第 1 步） */
 
-static struct {
-    EFI_BLOCK_IO_PROTOCOL *bio;
-    gk3_bio_ctx ctx;
-    gk3_blk dev;
-    gk3_gpt gpt;
-    uint8_t *entries;
-    char esp_uuid[37];         /* 自己 ESP 的 PARTUUID（HD 节点），执行端 cmdline 的 gk3.esp */
-} disk;
+static gk3_disk disk;                  /* esp_uuid：自己 ESP 的 PARTUUID（HD 节点），执行端 cmdline 的 gk3.esp */
 
 static void step_disk(void)
 {
-    static char dp[1024];
-    UINTN n = 0, matches = 0;
-    EFI_HANDLE *hs = NULL;
     uint64_t t = gk3_ticks();
-
-    EFI_DEVICE_PATH_PROTOCOL *esp = gk3_dp_of(self_li->DeviceHandle);
-    const EFI_DEVICE_PATH_PROTOCOL *hd = gk3_dp_find_hd(esp);
-    if (!esp || !hd)
-        fail_open("disk", "own device path has no HD node");
-    size_t prefix = (size_t)((const uint8_t *)hd - (const uint8_t *)esp);
-    gk3_dp_text(esp, dp, sizeof(dp));
-    gk3_logd("esp_dp: %s\n", dp);
-
-    EFI_STATUS st = gk3_handles(&gk3_guid_block_io, &n, &hs);
-    if (EFI_ERROR(st))
-        fail_open("disk", "LocateHandleBuffer(BlockIo): %s", gk3_efi_strerror(st));
-    for (UINTN i = 0; i < n; i++) {
-        EFI_BLOCK_IO_PROTOCOL *b = NULL;
-        if (EFI_ERROR(gk3_bs->HandleProtocol(hs[i], (EFI_GUID *)&gk3_guid_block_io, (void **)&b)) || !b || !b->Media)
-            continue;
-        EFI_DEVICE_PATH_PROTOCOL *d = gk3_dp_of(hs[i]);
-        /* 整盘 = 自己 ESP 的设备路径去掉 HD 节点（前缀 + 结束节点） */
-        if (!b->Media->LogicalPartition && d && gk3_dp_size(d) == prefix + 4 && !gk3_memcmp(d, esp, prefix)) {
-            matches++;
-            if (!disk.bio) {
-                disk.bio = b;
-                gk3_dp_text(d, dp, sizeof(dp));
-                gk3_logd("whole_disk: %s bs=%u last=%llu ro=%u\n", dp, b->Media->BlockSize,
-                         (unsigned long long)b->Media->LastBlock, b->Media->ReadOnly);
-            }
-        }
-    }
-    gk3_free(hs);
-    /* §4.2 第 1 步：本盘找不到（或不唯一）时设计稿要扫所有整盘；这一版直接 fail-open */
-    if (matches != 1)
-        fail_open("disk", "whole-disk candidates for own ESP: %llu (expected 1)", (unsigned long long)matches);
-    if (disk.bio->Media->BlockSize < 512 || disk.bio->Media->BlockSize > 4096 || disk.bio->Media->IoAlign > 4096)
-        fail_open("disk", "unsupported block size %u / io_align %u", disk.bio->Media->BlockSize,
-                  disk.bio->Media->IoAlign);
     /* 观察模式只读（write / flush 都是 NULL）；动作模式才给写回调，且只写 misc 的两处（step_misc） */
-    if (opt.observe)
-        gk3_blk_from_bio(&disk.dev, &disk.ctx, disk.bio);
-    else
-        gk3_blk_from_bio_rw(&disk.dev, &disk.ctx, disk.bio);
-
-    uint32_t bs = disk.dev.block_size;
-    uint8_t *hdr = gk3_alloc_pages(bs);
-    gk3_gpt g0;
-    if (!hdr)
-        fail_open("disk", "alloc");
-    if (disk.dev.read(disk.dev.ctx, 1, 1, hdr))
-        fail_open("disk", "read LBA1: %s", gk3_efi_strerror(disk.ctx.last_err));
-    gk3_err e = gk3_gpt_parse_header(hdr, bs, &g0);
-    if (e)
-        fail_open("disk", "GPT header: %s", gk3_strerror(e));
-    size_t elen = ((size_t)g0.num_entries * g0.entry_size + bs - 1) / bs * bs;
-    if (!(disk.entries = gk3_alloc_pages(elen)))
-        fail_open("disk", "alloc entries %llu", (unsigned long long)elen);
-    e = gk3_gpt_read(&disk.dev, &disk.gpt, hdr, disk.entries, elen);
-    if (e)
-        fail_open("disk", "GPT: %s (efi %s)", gk3_strerror(e), gk3_efi_strerror(disk.ctx.last_err));
+    const char *why = gk3_disk_open(&disk, self_li->DeviceHandle, !opt.observe);
+    if (why)
+        fail_open("disk", "%s", why);
 
     /* 入口硬要求的五个名字各恰好一个（同探针 unique_required；metadata 只记录） */
     static const char *const req[] = {"misc", "boot_a", "boot_b", "super", "userdata"};
     const char *bad = NULL;
-    e = gk3_gpt_require_unique(&disk.gpt, req, sizeof(req) / sizeof(req[0]), &bad);
+    gk3_err e = gk3_gpt_require_unique(&disk.gpt, req, sizeof(req) / sizeof(req[0]), &bad);
     if (e)
         fail_open("disk", "GPT name %s: %s", bad ? bad : "?", gk3_strerror(e));
     gk3_gpt_part mp;
     gk3_logd("gpt: metadata %s\n", gk3_gpt_find(&disk.gpt, "metadata", &mp) ? "not unique/absent" : "unique");
     /* 自己的 ESP 在这张表里对得上吗（HD 节点的分区号与 PARTUUID）—— 对不上说明设备路径前缀骗了我们 */
-    const uint8_t *h = (const uint8_t *)hd;
-    gk3_gpt_part ep;
-    if (h[41] != 2 || gk3_gpt_get(&disk.gpt, gk3_le32(h + 4) - 1, &ep) || gk3_memcmp(ep.part_guid, h + 24, 16))
-        fail_open("disk", "own ESP (partition %u) not found in this GPT", gk3_le32(h + 4));
-    gk3_guid_str(ep.part_guid, disk.esp_uuid);
+    if ((why = gk3_disk_check_esp(&disk)) != NULL)
+        fail_open("disk", "%s", why);
     char g[37];
     gk3_guid_str(disk.gpt.disk_guid, g);
     gk3_logf("disk: gpt %s, %u partitions, misc/boot_a/boot_b/super/userdata unique, esp=p%u  [%llu.%llu ms]\n", g,
-             gk3_gpt_count(&disk.gpt), ep.index, MSF(gk3_us_since(t)));
-    gk3_free_pages(hdr, bs);
+             gk3_gpt_count(&disk.gpt), disk.esp_index, MSF(gk3_us_since(t)));
 }
 
 static void part(const char *name, gk3_gpt_part *p)
@@ -626,24 +562,12 @@ static unsigned g_slot;
 static const char *g_event = "none";
 static char g_streak[4];               /* 动作模式写进 GK3 的 boot_streak（cmdline 用）；空 = 不报 */
 
-static struct {
-    gk3_gpt_part p;                    /* misc 分区 */
-    uint64_t blocks;
-    uint8_t *scratch;                  /* 两块，gk3_blk_write_bytes_verify 用 */
-} misc;
+static gk3_part misc;                  /* misc 分区；scratch 两块，gk3_blk_write_bytes_verify 用 */
 
 /* 写 misc 分区内 [off, off+len)，写后逐块读回（gk3_blk_write_bytes_verify），再按字节读一遍与 data 比对 */
 static gk3_err misc_write(uint32_t off, const uint8_t *data, size_t len, uint8_t *back)
 {
-    uint32_t bs = disk.dev.block_size;
-    gk3_err e = gk3_blk_write_bytes_verify(&disk.dev, misc.p.first_lba, misc.blocks, off, data, len, misc.scratch,
-                                           2 * bs);
-    if (e)
-        return e;
-    e = gk3_blk_read_bytes(&disk.dev, misc.p.first_lba, misc.blocks, off, back, len, misc.scratch, 2 * bs);
-    if (e)
-        return e;
-    return gk3_memcmp(back, data, len) ? GK3_EVERIFY : GK3_OK;
+    return gk3_part_write(&disk, &misc, off, data, len, back);
 }
 
 /* 整份 BCB 清零写回（= clear_bootloader_message） */
@@ -999,7 +923,6 @@ static gk3_err rec_write(const char *what)
  *   - 正常路径不写 ESP 日志（每次切 Windows 都留一份会慢慢吃掉共用 ESP，U17）；只有写失败、不合法的默认值才算异常。 */
 
 static const CHAR16 kBootmgfw[] = u"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
-#define VAR_ATTR (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS)
 
 static struct {
     int win;                   /* -1 = 还没看；0 / 1 = ESP 上有没有 bootmgfw.efi */
@@ -1027,37 +950,6 @@ static const char *win_entry_id(void)
     return self_li && !EFI_ERROR(gk3_file_exists(self_li->DeviceHandle, u"\\loader\\entries\\gk3-windows.conf"))
                ? "gk3-windows.conf"
                : "auto-windows";
-}
-
-/* systemd-boot 厂商 GUID 下的字符串变量：val 非 NULL = 写（属性 0x07、UTF-16LE + NUL，同 scripts/boot-oneshot.sh），
- * NULL = 删（size 0；本来就没有算成功）。写 / 删之后都读回核对。 */
-static EFI_STATUS loader_var_set(const CHAR16 *name, const char *val)
-{
-    static CHAR16 v[96];
-    static uint8_t back[200];
-    UINTN bsz = sizeof(back);
-    UINT32 battr = 0;
-    EFI_STATUS st;
-    if (!val) {
-        st = gk3_setvar(name, &gk3_guid_loader, VAR_ATTR, NULL, 0);
-        if (EFI_ERROR(st) && st != EFI_NOT_FOUND)
-            return st;
-        st = gk3_getvar(name, &gk3_guid_loader, NULL, back, &bsz);
-        return st == EFI_NOT_FOUND ? EFI_SUCCESS : EFI_ERROR(st) && st != EFI_BUFFER_TOO_SMALL ? st : EFI_DEVICE_ERROR;
-    }
-    size_t n = gk3_strlen(val);
-    if (n + 1 > sizeof(v) / sizeof(v[0]))
-        return EFI_BAD_BUFFER_SIZE;
-    for (size_t i = 0; i <= n; i++)
-        v[i] = (CHAR16)(unsigned char)val[i];
-    UINTN size = (n + 1) * sizeof(CHAR16);
-    st = gk3_setvar(name, &gk3_guid_loader, VAR_ATTR, v, size);
-    if (EFI_ERROR(st))
-        return st;
-    st = gk3_getvar(name, &gk3_guid_loader, &battr, back, &bsz);
-    if (EFI_ERROR(st))
-        return st;
-    return bsz == size && !gk3_memcmp(back, v, size) && battr == VAR_ATTR ? EFI_SUCCESS : EFI_DEVICE_ERROR;
 }
 
 static void read_default_var(void)
@@ -1105,9 +997,9 @@ static void dual_defaults(void)
     EFI_STATUS st = EFI_SUCCESS;
     const char *id = NULL;
     if (p.action == GK3_DEFACT_DELETE)
-        st = loader_var_set(u"LoaderEntryDefault", NULL);
+        st = gk3_bli_set(u"LoaderEntryDefault", NULL);
     else if (p.action == GK3_DEFACT_SET_WINDOWS)
-        st = loader_var_set(u"LoaderEntryDefault", id = win_entry_id());
+        st = gk3_bli_set(u"LoaderEntryDefault", id = win_entry_id());
     if (EFI_ERROR(st)) {
         dual.default_windows = p.default_windows_before;
         if (p.applied != GK3_SETDEF_NONE)
@@ -1133,7 +1025,7 @@ static void go_windows(gk3_intent why)
                 "(booting Android)", what);
         return;
     }
-    EFI_STATUS st = loader_var_set(u"LoaderEntryOneShot", id);
+    EFI_STATUS st = gk3_bli_set(u"LoaderEntryOneShot", id);
     if (EFI_ERROR(st)) {
         gk3_rec_event_add(g_rec, GK3_EV_INTENT_DROPPED, GK3_DROP_VAR_FAILED, why);
         anomaly("dual: %s: SetVariable(LoaderEntryOneShot=%s): %s; booting Android instead", what, id,
@@ -1155,23 +1047,15 @@ static void go_windows(gk3_intent why)
 static void chain_windows(void)
 {
     const EFI_DEVICE_PATH_PROTOCOL *dev = self_li ? gk3_dp_of(self_li->DeviceHandle) : NULL;
-    size_t dl = gk3_dp_size(dev), fl = sizeof(kBootmgfw);
-    if (dl < 4) {
+    if (gk3_dp_size(dev) < 4) {
         anomaly("menu: windows: no device path for the ESP; booting Android");
         return;
     }
-    dl -= 4;                                   /* 去掉结束节点 */
-    uint8_t *dp = gk3_alloc(dl + 4 + fl + 4);
+    EFI_DEVICE_PATH_PROTOCOL *dp = gk3_file_dp(self_li->DeviceHandle, kBootmgfw);   /* efi/lib/gk3bli.c */
     if (!dp)
         return;
-    gk3_memcpy(dp, dev, dl);
-    uint8_t *f = dp + dl;
-    f[0] = 4, f[1] = 4, f[2] = (uint8_t)(4 + fl), f[3] = (uint8_t)((4 + fl) >> 8);   /* MEDIA_FILEPATH_DP */
-    gk3_memcpy(f + 4, kBootmgfw, fl);
-    f += 4 + fl;
-    f[0] = 0x7f, f[1] = 0xff, f[2] = 4, f[3] = 0;
     EFI_HANDLE h = NULL;
-    EFI_STATUS st = gk3_bs->LoadImage(FALSE, gk3_image, (EFI_DEVICE_PATH_PROTOCOL *)dp, NULL, 0, &h);
+    EFI_STATUS st = gk3_bs->LoadImage(FALSE, gk3_image, dp, NULL, 0, &h);
     gk3_free(dp);
     if (EFI_ERROR(st)) {
         anomaly("menu: windows: LoadImage(bootmgfw.efi): %s; booting Android", gk3_efi_strerror(st));
@@ -1195,7 +1079,7 @@ static void preset_oneshot(void)
     if (!dual.preset)
         return;
     gk3_snprintf(v, sizeof(v), "*-android-%c.conf", 'a' + (g_slot & 1));
-    EFI_STATUS st = loader_var_set(u"LoaderEntryOneShot", v);
+    EFI_STATUS st = gk3_bli_set(u"LoaderEntryOneShot", v);
     if (EFI_ERROR(st))
         anomaly("dual: default is Windows but presetting LoaderEntryOneShot=%s failed: %s (a reboot from Android "
                 "will land in Windows)", v, gk3_efi_strerror(st));
@@ -1792,7 +1676,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     gk3_lg.screen = false;      /* 模式定下来之前先不上屏幕（动作模式整个正常路径都不上） */
     step_header();
     /* 只读一次 PMIC 电平；只在动作模式的正常入口上弹菜单（观察模式、第三方 recovery、gk3.action 条目都是专用入口） */
-    g_menu = !opt.observe && !g_fox && !opt.action[0] && (opt.menupick >= 0 || gk3_menu_held());
+    g_menu = !opt.observe && !g_fox && !opt.action[0] &&
+             (opt.menupick >= 0 || gk3_keys_read(GK3_KEY_UP | GK3_KEY_DOWN) != 0);   /* 按住任一音量键 */
     step_serial();
     step_disk();
     step_misc();

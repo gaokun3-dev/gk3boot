@@ -29,28 +29,6 @@ const char *gk3_pick_name(gk3_pick p)
     return (unsigned)p < GK3_PICK_COUNT ? n[p] : "?";
 }
 
-/* ------------------------------------------------------------------ 音量键电平
- *
- * 照固件 ButtonsDxe（BIOS 2.16，5bd181db-…）的读法：它的状态快照函数（RVA 0x3c50）用 PMIC PwrOn 协议第 0x18 号
- * 函数读 RESIN（参数 0, 1），用 PmicGpio 协议第 0x38 号函数读另一个音量键（参数 1, 5, 0，值 != 1 算按下）。
- * 12-09 用 gk3probe.pon 上机核对过：两个键各自、同时按住都读得对，一次约 13 µs。 */
-static const EFI_GUID guid_pmic_pwron = {0x9ba45b66, 0xefa4, 0x441c, {0xa3, 0xe4, 0xed, 0x22, 0x24, 0x78, 0x6b, 0xe2}};
-static const EFI_GUID guid_pmic_gpio = {0x4bc5c6d7, 0x4ca4, 0x8835, {0xd1, 0xbc, 0xd2, 0x9c, 0xc2, 0x02, 0x5d, 0x4a}};
-typedef EFI_STATUS (EFIAPI *pon_rt_fn)(UINT32 pmic, UINT32 irq, BOOLEAN *on);
-typedef EFI_STATUS (EFIAPI *gpio_rd_fn)(UINT32 pmic, UINT32 gpio, UINT32 kind, UINT8 *val);
-
-bool gk3_menu_held(void)
-{
-    uint8_t *pwron = NULL, *gpio = NULL;
-    BOOLEAN resin = 0;
-    UINT8 level = 1;
-    if (!EFI_ERROR(gk3_bs->LocateProtocol((EFI_GUID *)&guid_pmic_pwron, NULL, (void **)&pwron)) && pwron)
-        (*(pon_rt_fn *)(pwron + 0x18))(0, 1, &resin);
-    if (!EFI_ERROR(gk3_bs->LocateProtocol((EFI_GUID *)&guid_pmic_gpio, NULL, (void **)&gpio)) && gpio)
-        (*(gpio_rd_fn *)(gpio + 0x38))(1, 5, 0, &level);
-    return resin || level != 1;
-}
-
 /* ------------------------------------------------------------------ 触摸
  *
  * 结构体按 UEFI 规范 12.7 自己声明。BIOS 2.16 的 I2cTouchPanel 只装 AbsolutePointer、不碰硬件，要先调华为的启动协议
