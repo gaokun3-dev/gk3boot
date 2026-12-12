@@ -15,9 +15,10 @@ GK3      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 B        := $(GK3)/build/efi
 VERSION  ?= dev
 BOOT_VERSION ?= dev
-# gk3boot 的 BCB 分派开关缺省值（条目 options 里的 gk3.dispatch=0|1 优先）。E-K7：只有与执行端（S7）、迁移
-# 同版发布时才改成 1；改了要连同版本串一起变（.version 只跟 BOOT_VERSION，这里改了请先 make clean）
-DISPATCH_DEFAULT ?= 0
+# gk3boot 的 BCB 分派开关缺省值（条目 options 里的 gk3.dispatch=0|1 优先）。执行端与迁移早已同版发布，单一条目
+# gk3-android.conf 不带 options，所以缺省开（规格 8.1）；改了要连同版本串一起变（.version 只跟 BOOT_VERSION，
+# 这里改了请先 make clean）
+DISPATCH_DEFAULT ?= 1
 EFIINC   ?= /usr/include/efi
 # 菜单的字形来源（Debian 包 unifont）；efi/boot/mkfont.py 只挑菜单用到的字
 UNIFONT  ?= /usr/share/unifont/unifont.hex
@@ -45,7 +46,7 @@ BOOTLIB_OBJ := $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(B)/lib/gk3keys.o
 LIB_HDR  := $(wildcard $(GK3)/efi/lib/*.h)
 
 # QEMU 测试用的假内核与假第二级总是有；探针（S4）、入口（S5）、第一级的源码在才编
-PROGS    := $(B)/gk3-fake-android.efi $(B)/gk3-fake-windows.efi \
+PROGS    := $(B)/gk3-fake-android.efi \
             $(B)/gk3-fake-s2-print.efi $(B)/gk3-fake-s2-return.efi $(B)/gk3-fake-s2-reset.efi
 ifneq ($(wildcard $(GK3)/efi/probe/gk3probe.c),)
 PROGS    += $(B)/gk3probe.efi $(B)/gk3probe-child.efi
@@ -121,14 +122,6 @@ $(B)/gk3probe.so: $(B)/probe/gk3probe.o $(B)/probe/child_blob.o $(LIB_OBJ) $(COR
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 $(B)/gk3-fake-android.so: $(B)/qemu/fake-android.o $(LIB_OBJ) $(CORE_OBJ)
-	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
-
-# S15：同一份源码换个标记，冒充 ESP 上的 \EFI\Microsoft\Boot\bootmgfw.efi（双系统场景，qemu/run-boot-tests.sh dual-*）
-$(B)/qemu/fake-windows.o: $(GK3)/qemu/fake-android.c $(GK3)/efi/lib/gk3efi.h
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -DGK3_FAKE_WHO='"WINDOWS"' -c $< -o $@
-
-$(B)/gk3-fake-windows.so: $(B)/qemu/fake-windows.o $(LIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 # 假第二级（测第一级，qemu/run-boot-tests.sh 的 s1-*、legacy-*）：同一份源码编三份

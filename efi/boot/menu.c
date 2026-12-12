@@ -14,8 +14,6 @@ static const char *const kLabel[GK3_PICK_COUNT][2] = {
     [GK3_PICK_ANDROID] = {"启动 Android", "Start Android"},
     [GK3_PICK_RECOVERY] = {"恢复模式", "Recovery"},
     [GK3_PICK_FASTBOOT] = {"刷机模式", "Fastboot"},
-    [GK3_PICK_WINDOWS] = {"启动 Windows", "Start Windows"},
-    [GK3_PICK_SDBOOT] = {"更多启动项", "More boot options"},
     [GK3_PICK_POWEROFF] = {"关机", "Power off"},
 };
 static const char kTitle[] = "启动菜单";
@@ -25,7 +23,7 @@ static const char kHintEn[] = "Volume keys to move, power key to select, or tap 
 
 const char *gk3_pick_name(gk3_pick p)
 {
-    static const char *const n[GK3_PICK_COUNT] = {"android", "recovery", "fastboot", "windows", "sdboot", "poweroff"};
+    static const char *const n[GK3_PICK_COUNT] = {"android", "recovery", "fastboot", "poweroff"};
     return (unsigned)p < GK3_PICK_COUNT ? n[p] : "?";
 }
 

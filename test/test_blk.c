@@ -74,7 +74,10 @@ void test_fuzz(void)
         gk3_select_slot(buf + 2048, (unsigned)r, (uint8_t)rand(), &sel);
         (void)gk3_rec_validate(buf + 8192);
         (void)gk3_rec_events(buf + 8192, ev, GK3_EV_N);
-        (void)gk3_rec_next(buf + 8192, NULL);
+        {
+            gk3_s2rec s2;
+            gk3_rec_s2_get(buf + 8192, &s2);
+        }
         (void)gk3_smbios_serial(buf + 16384, n, out, 65, NULL);
         {
             static unsigned char rdwork[GK3_RD_WORK_SIZE];
@@ -85,7 +88,7 @@ void test_fuzz(void)
             (void)gk3_ramdisk_scan(buf + 32768, n, rdwork, (unsigned)r & 3u, &found, NULL);
         }
         {
-            gk3_android_args a = {(unsigned)(r & 1), NULL, NULL, NULL, NULL, NULL, NULL, NULL, false};
+            gk3_android_args a = {.slot = (unsigned)(r & 1)};
             buf[600] = 0;
             (void)gk3_cmdline_android((const char *)buf + 1, &a, out, sizeof(out));
         }

@@ -2,8 +2,8 @@
 """判 gk3boot 一次启动前后 misc（前 64 KiB）的变化 —— 动作模式的写盘范围与内容（设计稿 §4.12 "写盘范围最小"）。
 
   check_misc.py BEFORE.bin AFTER.bin [--bcab 'a=14/1/ok b=15/2'] [--rec-streak N] [--rec-flags N]
-                [--rec-event fallback:a:1] [--rec-events N] [--rec-bcb-seen] [--unchanged]
-                [--s2 cur=V --s2 state=pending ...] [--s2-absent] [--s2-unchanged]
+                [--rec-event fallback:a:1] [--rec-has-event s2_fallback:-:9 ...] [--rec-events N] [--rec-bcb-seen]
+                [--rec-retired-zero] [--unchanged] [--s2 cur=V --s2 state=pending ...] [--s2-absent] [--s2-unchanged]
 
 只准动两处：BCAB 的槽位字段与 CRC（misc+2048 的 12–15、28–31 字节）、GK3 记录（misc+8192 起 2048 字节）。
 BCB（0–2047）、BCAB 其余字节、16 KiB 起的系统区（含 virtual_ab）一个字节都不能变。
@@ -56,7 +56,7 @@ def rec(m):
         if s:
             evs.append((s, EV.get(code, str(code)), slot, aux))
     return dict(valid=valid, flags=flags, streak=r[20], ok_streak=r[27], seq=seq, events=evs, dispatch=(r[23], r[25]),
-                bcb_seen=struct.unpack_from("<I", r, 356)[0], next=r[21], set_default=r[360], default_os=r[361],
+                bcb_seen=struct.unpack_from("<I", r, 356)[0], retired=(r[21], r[22], r[360], r[361], flags & 4),
                 s2=s2(r))
 
 
@@ -85,9 +85,10 @@ def main():
     ap.add_argument("--rec-dispatch", help="分派记录 why:count（why 是 gk3_bcb_kind 的数值，wipe = 3），如 3:1")
     ap.add_argument("--rec-ok-streak", type=int, help="偏移 27 的 ok_streak（S7c 的 bootloop 判据）")
     ap.add_argument("--bcb-cleared", action="store_true", help="BCB（0–2 KiB）允许变，且之后必须整份全零（S7c 分派清掉）")
-    ap.add_argument("--rec-next", type=int, help="S15：偏移 21 的 next_kind（0 无 / 1 sdboot-menu / 3 windows）")
-    ap.add_argument("--rec-set-default", type=int, help="S15：偏移 360 的 set_default 请求（0 无 / 1 windows / 2 android）")
-    ap.add_argument("--rec-default-os", type=int, help="S15：偏移 361 的默认系统缓存（0 未知 / 1 android / 2 windows）")
+    ap.add_argument("--rec-has-event", action="append", default=[],
+                    help="事件环里有这样一条（不论新旧）code:slot:aux，如 s2_fallback:-:9")
+    ap.add_argument("--rec-retired-zero", action="store_true",
+                    help="停用字段（21、22、360、361、flags bit2）全部清零（规格 4.2：第二级写记录时清）")
     ap.add_argument("--s2", action="append", default=[],
                     help="第二级版本块的字段 = 值：cur trial state(none|pending|failed) left slot(a|b|any) req(16 位十六进制) "
                          "last layout")
@@ -131,11 +132,10 @@ def main():
         ok(b[2048:2080] == c[2048:2080], "BCAB 逐字节不变")
     r = rec(c)
     if a.rec_streak is not None or a.rec_flags is not None or a.rec_event or a.rec_events is not None or a.rec_dispatch \
-            or a.rec_ok_streak is not None or a.rec_next is not None or a.rec_default_os is not None:
+            or a.rec_ok_streak is not None or a.rec_has_event or a.rec_retired_zero:
         ok(r["valid"], "GK3 记录有效（magic / version / size / CRC32）")
-        print("  GK3 记录：streak=%u flags=0x%x seq=%u bcb_seen=%08x dispatch(why,count)=%s next=%u set_default=%u "
-              "default_os=%u 事件=%s" % (r["streak"], r["flags"], r["seq"], r["bcb_seen"], r["dispatch"], r["next"],
-                                         r["set_default"], r["default_os"], r["events"]))
+        print("  GK3 记录：streak=%u flags=0x%x seq=%u bcb_seen=%08x dispatch(why,count)=%s 停用字段=%s 事件=%s" % (
+            r["streak"], r["flags"], r["seq"], r["bcb_seen"], r["dispatch"], r["retired"], r["events"]))
     if a.rec_streak is not None:
         ok(r["streak"] == a.rec_streak, "boot_streak = %d" % a.rec_streak)
     if a.rec_ok_streak is not None:
@@ -144,21 +144,19 @@ def main():
         ok(r["flags"] == a.rec_flags, "flags = 0x%x（bit0 已迁移、bit1 回落中）" % a.rec_flags)
     if a.rec_events is not None:
         ok(len(r["events"]) == a.rec_events, "事件 %d 条" % a.rec_events)
+    def ev_want(spec):
+        code, slot, aux = spec.split(":")
+        return code, 0xff if slot == "-" else int(slot) if slot.isdigit() else ord(slot) - 97, int(aux, 0)
     if a.rec_event:
-        code, slot, aux = a.rec_event.split(":")
         last = r["events"][-1] if r["events"] else None
-        want_slot = 0xff if slot == "-" else int(slot) if slot.isdigit() else ord(slot) - 97
-        ok(last is not None and last[1] == code and last[2] == want_slot
-           and last[3] == int(aux), "最新事件 = %s" % a.rec_event)
+        ok(last is not None and last[1:] == ev_want(a.rec_event), "最新事件 = %s" % a.rec_event)
+    for spec in a.rec_has_event:
+        ok(any(e[1:] == ev_want(spec) for e in r["events"]), "事件环里有 %s" % spec)
+    if a.rec_retired_zero:
+        ok(r["retired"] == (0, 0, 0, 0, 0), "停用字段 21、22、360、361 与 flags bit2 都是 0（得到 %s）" % (r["retired"],))
     if a.rec_dispatch:
         w, n = (int(x) for x in a.rec_dispatch.split(":"))
         ok(r["dispatch"] == (w, n), "分派记录 why=%d count=%d（得到 %s）" % (w, n, r["dispatch"]))
-    if a.rec_next is not None:
-        ok(r["next"] == a.rec_next, "next_kind = %d（得到 %d）" % (a.rec_next, r["next"]))
-    if a.rec_set_default is not None:
-        ok(r["set_default"] == a.rec_set_default, "set_default = %d（得到 %d）" % (a.rec_set_default, r["set_default"]))
-    if a.rec_default_os is not None:
-        ok(r["default_os"] == a.rec_default_os, "default_os = %d（得到 %d）" % (a.rec_default_os, r["default_os"]))
     if a.rec_bcb_seen:
         crc = zlib.crc32(c[0:2048]) & 0xffffffff or 1
         ok(r["bcb_seen"] == crc, "bcb_seen = CRC32(BCB) = %08x" % crc)

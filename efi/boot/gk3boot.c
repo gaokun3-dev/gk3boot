@@ -1,20 +1,20 @@
 /*
- * gk3boot.efi —— 统一启动入口（见 README.md）：观察模式 + 动作模式。
+ * gk3boot.efi —— 第二级（README.md）：ESP 上的 \EFI\gk3boot\<版本>\gk3boot.efi。第一级（efi/stage1/stage1.c，固定路径
+ * \EFI\gk3boot\gk3boot.efi）按 GK3 记录里的版本块选出版本目录、加载本程序。本程序只启动 Android。
  *
- *   systemd-boot（默认条目 gk3boot-android-<x>[+N].conf，或经 OneShot）→ gk3boot → 定位本盘 → 读 misc → 选槽
+ *   外层（Visor 或 systemd-boot）→ 条目 gk3-android.conf → 第一级 → 本程序 → 定位本盘 → 读 misc → 选槽
  *   →（动作模式：扣 tries、写 GK3 记录，写后读回）→ 读 boot_<x> 整份、校验 SHA1(id) → 拼 cmdline → H2 交接（handoff.c）。
  *
  * 两种模式：
  *   观察模式 gk3.observe=1：决策照算，"会怎么做"只记日志；不写 misc、不扣 tries、不消费 BCB（块设备包装连 write 回调都不给）；
- *     每次开机写一份 ESP 日志；唯一允许的写 = fail-open 时的 LoaderEntryOneShot（见下）。
+ *     每次开机写一份 ESP 日志。
  *   动作模式（gk3.observe=0 或不带 observe）：
  *     - 选中的槽未成功 → tries−1、重算 CRC、写回 misc+0x800、读回核对（gk3_blk_write_bytes_verify）；写不进去 → fail-open；
  *       tries 用完（tries 0 且未成功 = SetSlotAsUnbootable 的状态）下次自然落到另一槽 = 自动回滚（event=fallback）；
- *     - 两槽都不可启动 / VAB 合并中且 active 槽不可启动（不许换槽，§4.3.2-4）→ 本该进执行端，执行端（S7）还没有 → fail-open；
- *     - GK3 记录（misc+8 KiB）：boot_streak +1（开机完成由 Android 侧清零 —— S9 还没做），回落 / 看到 BCB 记事件；
- *       写后读回，写不进去只记日志、照常启动（记录是参考信息）。阈值动作（bootloop 进菜单）不启用：执行端没就绪；
- *     - BCB：分派开关默认关（E-K7：必须与执行端、迁移同版发布）—— 有命令只记录、不消费、不清除、照常启动 Android；
- *       gk3.dispatch=1 打开后（S7c，README §15）：首跑迁移（没有迁移标记 ⇒ 清存量 BCB、只记录不执行）、
+ *     - GK3 记录（misc+8 KiB）：boot_streak +1（开机完成由 Android 侧的 HAL 清零），回落 / 看到 BCB 记事件；
+ *       写回前清掉停用的双系统字段（gk3_rec_clear_retired）；第二级版本块（384–528）原样带过，只改 last_slot
+ *       （这次启动 Android 的槽，BCAB 无效时作提示槽）；写后读回，写不进去只记日志、照常启动（记录是参考信息）；
+ *     - BCB 分派（缺省开，gk3.dispatch=0 关掉）：首跑迁移（没有迁移标记 ⇒ 清存量 BCB、只记录不执行，§4.10）、
  *       按 gk3_dispatch_plan 去执行端 / 清掉 / 3 次上限；两槽都不可启动、合并中不许换槽、已确认的槽连续
  *       GK3_BOOTLOOP_THRESHOLD 次没开机完成 ⇒ 也去执行端（why=noslot / merging / bootloop）；
  *     - recovery放在boot里（BOARD_USES_RECOVERY_AS_BOOT，ramdisk里有first_stage_ramdisk/与system/bin/recovery，
@@ -24,33 +24,30 @@
  *       ramdisk是旧结构或认不出来时照旧：不加这个参数，recovery类请求进执行端；
  *     - 执行端（S7c）：同一个 boot_x 里的 zboot 内核 + 本目录的 fastboot.img 作 initrd（同一套 H2 交接），
  *       cmdline 由 gk3_cmdline_fastboot 拼。执行端缺失 / 读不出 / 内核读不出 ⇒ 记日志、照常启动 Android（不消费 BCB；
- *       recovery_loop例外：入口清掉BCB、记事件，免得每次开机都走到这里）；
+ *       recovery_loop例外：入口清掉BCB、记事件，免得每次开机都走到这里）；两槽都不可启动、合并中时执行端不可用 ⇒ fail-open；
  *       进执行端那一次不扣 tries、不加 boot_streak；bootloader / fastboot / recovery 类 BCB 进之前清掉，wipe 类留给执行端；
  *     - ESP 日志只在异常时写（正常路径对 ESP 零写入，§4.12），屏幕上也不打字（§4.3.1）。
- *     - 双系统（S15，README §16，⬜ 未上机）：读 LoaderEntryDefault（不合法就删）、应用 GK3 的 set_default 请求、
- *       消费 next=windows / next=sdboot-menu / clean_poweroff（Android 有待办时作废），默认是 Windows 时交接前
- *       预置 LoaderEntryOneShot=*-android-<x>.conf。规则在 libgk3core 的 dual.c，这里只碰变量和复位（见"双系统"一节）。
  *
- * fail-open（§4.12 阶梯第 1 步）：任何一步失败 → 记日志 → 写 LoaderEntryOneShot = 本 ESP 上的直连条目
- * <machine-id>-android-<x>.conf（x = 目标槽；没有就用另一槽的）→ ResetSystem(EfiResetCold)。写变量失败也照样复位。
- * 这样 gk3boot 即使是默认条目，失败一次后下一次也直接走直连条目（OneShot 读后即删，boot.c:1637-1640），不会原地循环；
- * 连续失败由 systemd-boot 的条目计数（+3）兜底。阶梯第 2 步（写变量失败时把自己的条目改名 +0）没做（README §11 限制）。
- * 绝不 return 错误码给 systemd-boot（boot.c:2971-2973 会原样交给固件，华为 BootFail 计数，§2.1），也不 return SUCCESS
- * （会停在不倒计时的菜单上）。
+ * 第一级交来的 LoadOptions 键（第一级 ABI 1，规格 5.5）：gk3.s1=<第一级版本> gk3.s1abi=1 gk3.ver=<版本目录>
+ * gk3.trial=0|1 [gk3.s1why=<原因>]。没有 gk3.s1 = 不经第一级（其余几个键一并不认）；值不合规时记异常日志、按缺省处理，
+ * 不 fail-open。经第一级时传给 Android androidboot.gk3boot.s1 / dir（另有 trial=1、s1why）；gk3.s1why 里有 no_cur、
+ * cur_load、cur_returned、pointer、scan 之一时，动作模式在 GK3 记录里追加事件 s2_fallback。
  *
- * LoadOptions（条目的 options 行，空格分隔）：
+ * fail-open：可恢复的处理（进执行端等）都做过之后仍无法启动 Android（执行端不可用、boot_x 无法使用、交接返回、选项不合法、
+ * 未找到盘等）→ 写 ESP 日志、原因上屏幕 → 关掉看门狗、60 秒后关机。不冷复位、不返回外层：返回或复位都会让外层再次启动
+ * 我们，形成无人值守的重启循环。
+ *
+ * LoadOptions（条目的 options 行，空格分隔；第一级原样转交）：
  *   gk3.observe=0|1   1 = 观察模式；0 或不带 = 动作模式
- *   gk3.dispatch=0|1  BCB 分派开关（缺省 = 编译期 GK3BOOT_DISPATCH_DEFAULT，出厂 0）
- *   gk3.action=fastboot|menu  直接进执行端（gk3boot-tools.conf 用，why=fastboot|menu；不看分派开关、不碰 BCB）
+ *   gk3.dispatch=0|1  BCB 分派开关（缺省 = 编译期 GK3BOOT_DISPATCH_DEFAULT，出厂 1；0 只用于调试）
+ *   gk3.action=fastboot|menu  直接进执行端（why=fastboot|menu；不看分派开关、不碰 BCB）
  *   gk3.fbtcp=0|1     执行端打开 TCP 5554（开发用，不认证；原样传给执行端的 cmdline）
  *   gk3.slot=a|b      强制启动这一槽（测试用；决策照算照记；动作模式下不扣 tries）
- *   gk3.hint=a|b      BCAB 无效时按它启动（§4.3.2-1）、fail-open 在选槽之前发生时的目标槽；
- *                     缺省取自己条目名里的 -android-<x>，再没有就是 a
- *   gk3.mid=<32 位十六进制>  fail-open 时只认这个 machine-id 的直连条目（缺省：在 \loader\entries 里自己找）
- *   gk3.hold=<秒>     fail-open 复位前在屏幕上停多久，缺省 5，最大 30
+ *   gk3.hint=a|b      BCAB 无效时按它启动（§4.3.2-1）；缺省取 GK3 记录里的 last_slot，再没有就是 a
+ *   gk3.initrd=<ESP 路径>  第三方 recovery：用这一份 initrd、boot_x 的内核启动（不碰 BCB / tries）
  *   gk3.touchmap=<0-7>  启动菜单的触摸坐标映射（menu.h），缺省 0
  *   gk3.menudebug=0|1   启动菜单底部显示触摸原始坐标（校准 touchmap 用）
- *   gk3.menupick=<项>   不画菜单、当作选了这一项（android|recovery|fastboot|windows|sdboot|poweroff；QEMU 场景用，
+ *   gk3.menupick=<项>   不画菜单、当作选了这一项（android|recovery|fastboot|poweroff；QEMU 场景用，
  *                       QEMU 里没有 PMIC，按不了音量键）
  */
 #include "gk3efi.h"
@@ -65,7 +62,7 @@
 #define GK3BOOT_VERSION "dev"
 #endif
 #ifndef GK3BOOT_DISPATCH_DEFAULT
-#define GK3BOOT_DISPATCH_DEFAULT 0     /* E-K7：只有与执行端（S7）、迁移同版发布时才改成 1 */
+#define GK3BOOT_DISPATCH_DEFAULT 1     /* 执行端与迁移早已同版发布（规格 8.1）；efi/Makefile 的 DISPATCH_DEFAULT 同值 */
 #endif
 
 #define WATCHDOG_SEC 120               /* 设计稿 §4.2 第 0 步 */
@@ -78,25 +75,31 @@ static uint64_t T0;
 static EFI_LOADED_IMAGE_PROTOCOL *self_li;
 static gk3_logfile g_log;
 static bool g_log_tried;               /* 已经试过建日志文件（成功与否） */
-static const char *g_entry;            /* 自己条目的文件名（LoaderBootCountPath / LoaderEntrySelected），可为 NULL */
 
 static struct {
     bool observe;              /* 观察模式 */
     bool dispatch;             /* BCB 分派开关 */
     int force_slot;            /* -1 = 不强制 */
     int hint;                  /* -1 = 没给 gk3.hint */
-    unsigned hold;
-    char mid[33];              /* gk3.mid，空 = 自己找 */
     char action[12];           /* gk3.action：fastboot / menu，空 = 不直接进执行端 */
     bool fbtcp;                /* gk3.fbtcp=1 */
     char initrd[96];           /* gk3.initrd：ESP 上的 initrd 路径（第三方 recovery），空 = 用 boot_x 自带的 */
     unsigned touchmap;         /* gk3.touchmap */
     bool menudebug;            /* gk3.menudebug=1 */
     int menupick;              /* gk3.menupick：-1 = 没给 */
-} opt = {false, GK3BOOT_DISPATCH_DEFAULT, -1, -1, 5, "", "", false, "", 0, false, -1};
+} opt = {false, GK3BOOT_DISPATCH_DEFAULT, -1, -1, "", false, "", 0, false, -1};
 
-static unsigned g_hint;                /* 生效的 hint */
-static unsigned g_target;              /* fail-open 写 OneShot 用的目标槽：先是 hint，选完槽后是要启动的槽 */
+/* 第一级交来的键（规格 5.5）。via = gk3.s1 给了且合规；其余几项只在 via 时有效 */
+static struct {
+    bool via;
+    char s1[GK3_S2_VER_MAX + 1];      /* gk3.s1：第一级的版本 */
+    char ver[GK3_S2_VER_MAX + 1];     /* gk3.ver：第一级加载的版本目录；空 = 没给或不合规 */
+    bool trial;                       /* gk3.trial=1：这次是试启动版本 */
+    uint16_t why;                     /* gk3.s1why 的位掩码（GK3_S1W_*） */
+    char why_s[160];                  /* gk3.s1why 原文（合规时），传给 Android */
+} s1;
+
+static unsigned g_hint;                /* 生效的 hint（step_misc 定：gk3.hint > 记录里的 last_slot > a） */
 static char g_serial[64];              /* SMBIOS的整机序列号（step_serial），最长63个字符，与gk3-fastbootd的G.serial相同；空 = 不传 */
 static bool g_fox;                     /* gk3.initrd 给了：这一趟是启动 ESP 上的第三方 recovery（不碰 BCB / tries） */
 static bool g_menu;                    /* 开机时按住了音量键：动作模式里在分派之前弹启动菜单 */
@@ -167,95 +170,8 @@ static void pre_start(void)
     gk3_log_close(&g_log);
 }
 
-/* 直连条目：\loader\entries\<32 位十六进制>-android-<x>.conf（安装器的写法，installer/backend/src/esp.c 的 gk3w_esp_android_entry）。
- * gk3boot 自己的条目 gk3boot-android-<x>[+N].conf 前缀不是 machine-id，不会被当成直连条目。
- * 有多个（多份安装共用 ESP）时取 id 最大的那个 —— 两份直连条目 sort-key / version 相同时，systemd-boot 的
- * default 通配命中的也是它（boot.c:1707-1745 按 -strverscmp(id) 排，:1771-1782 取第一个匹配）。 */
-typedef struct {
-    unsigned slot;
-    unsigned n;
-    char best[48];
-} direct_ctx;
-
-static bool is_hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
-
-static bool direct_cb(const char *name, bool is_dir, void *vctx)
-{
-    direct_ctx *c = vctx;
-    char low[48];
-    size_t n = gk3_strlen(name);
-    if (is_dir || n != 32 + 9 + 1 + 5)
-        return true;
-    for (size_t i = 0; i <= n; i++)
-        low[i] = (name[i] >= 'A' && name[i] <= 'Z') ? (char)(name[i] + 32) : name[i];   /* systemd-boot 的 id 是小写 */
-    for (size_t i = 0; i < 32; i++)
-        if (!is_hex(low[i]))
-            return true;
-    if (gk3_memcmp(low + 32, "-android-", 9) || low[41] != (char)('a' + c->slot) || gk3_memcmp(low + 42, ".conf", 6))
-        return true;
-    if (opt.mid[0] && gk3_memcmp(low, opt.mid, 32))
-        return true;
-    c->n++;
-    if (!c->best[0] || str_cmp(low, c->best) > 0)
-        gk3_memcpy(c->best, low, n + 1);
-    return true;
-}
-
-/* 阶梯第 1 步。观察模式下这也是唯一允许的写（一个 NV 变量，systemd-boot 下次读到就删）。 */
-static void oneshot_direct(void)
-{
-    direct_ctx c;
-    unsigned want = g_target & 1;
-    EFI_STATUS st = EFI_SUCCESS;
-
-    if (!self_li) {
-        gk3_logf("!! fail-open: no LoadedImage, cannot look for the direct entry; LoaderEntryOneShot NOT written\n");
-        return;
-    }
-    for (unsigned k = 0; k < 2; k++) {
-        gk3_memset(&c, 0, sizeof(c));
-        c.slot = want ^ k;
-        st = gk3_dir_each(self_li->DeviceHandle, u"\\loader\\entries", direct_cb, &c);
-        if (EFI_ERROR(st) || c.n)
-            break;
-    }
-    if (EFI_ERROR(st) && !c.n) {
-        gk3_logf("!! fail-open: list \\loader\\entries: %s; LoaderEntryOneShot NOT written\n", gk3_efi_strerror(st));
-        return;
-    }
-    if (!c.n) {
-        gk3_logf("!! fail-open: no <machine-id>-android-{a,b}.conf on this ESP%s; LoaderEntryOneShot NOT written\n",
-                 opt.mid[0] ? " for gk3.mid" : "");
-        return;
-    }
-    if (c.slot != want)
-        gk3_logf("fail-open: no direct entry for _%c, using _%c's\n", 'a' + want, 'a' + c.slot);
-    if (c.n > 1)
-        gk3_logf("fail-open: %u direct entries for _%c, taking %s (same one systemd-boot's default glob picks)\n", c.n,
-                 'a' + c.slot, c.best);
-
-    CHAR16 v[48];
-    size_t n = gk3_strlen(c.best);
-    for (size_t i = 0; i <= n; i++)
-        v[i] = (CHAR16)(unsigned char)c.best[i];
-    UINTN size = (n + 1) * sizeof(CHAR16);
-    /* 与 scripts/boot-oneshot.sh 同一格式：属性 NV|BS|RT = 0x07，UTF-16LE + 结尾 NUL */
-    const UINT32 attr = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
-    st = gk3_setvar(u"LoaderEntryOneShot", &gk3_guid_loader, attr, v, size);
-    if (EFI_ERROR(st)) {
-        gk3_logf("!! fail-open: SetVariable(LoaderEntryOneShot=%s): %s -- resetting anyway\n", c.best,
-                 gk3_efi_strerror(st));
-        return;
-    }
-    static uint8_t back[160];
-    UINTN bsz = sizeof(back);
-    UINT32 battr = 0;
-    st = gk3_getvar(u"LoaderEntryOneShot", &gk3_guid_loader, &battr, back, &bsz);
-    bool same = !EFI_ERROR(st) && bsz == size && !gk3_memcmp(back, v, size) && battr == attr;
-    gk3_logf("fail-open: LoaderEntryOneShot=%s written (attr 0x%x, %llu bytes), read back %s\n", c.best, attr,
-             (unsigned long long)size, same ? "OK" : EFI_ERROR(st) ? gk3_efi_strerror(st) : "MISMATCH");
-}
-
+/* Android 确实无法启动时：记日志并写入 ESP、原因上屏幕，关掉看门狗、60 秒后关机。不冷复位、不返回外层（返回或复位
+ * 都会让外层再次启动我们，无人值守时形成重启循环），也不写 LoaderEntryOneShot 去别的条目。 */
 static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char *stage, const char *fmt, ...)
 {
     static char why[512];
@@ -267,20 +183,14 @@ static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char
     gk3_lg.screen = true;              /* 动作模式平时不上屏幕；失败要让人看得见 */
     log_ensure();
     gk3_logf("\n!! FAIL-OPEN at %s: %s\n", stage, why);
-    gk3_logf("gk3boot.result=fail-open stage=%s target=_%c t=%llu ms\n", stage, 'a' + (g_target & 1), MS());
-    oneshot_direct();
-    gk3_logf("fail-open: nothing else is written on this path (misc untouched from here on); "
-             "ResetSystem(EfiResetCold) -> the direct entry (or, if no OneShot was written, systemd-boot's default).\n");
+    gk3_logf("gk3boot.result=fail-open stage=%s t=%llu ms\n", stage, MS());
     gk3_log_close(&g_log);
     if (gk3_lg.file_failed)
         gk3_screenf("!! log file write failed: %s (log is incomplete)\n", gk3_efi_strerror(gk3_lg.file_err));
-    for (unsigned s = opt.hold; s > 0; s--) {
-        gk3_screenf("cold reset in %u s ...\n", s);
-        gk3_bs->Stall(1000000);
-    }
-    gk3_rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
-    /* 不该回来。回来了就等看门狗（绝不把错误返回给固件） */
-    gk3_screenf("!! ResetSystem returned; waiting for the %u s watchdog\n", WATCHDOG_SEC);
+    gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
+    gk3_screenf("Android cannot be started. Powering off in 60 s\n");
+    gk3_bs->Stall(60 * 1000 * 1000);
+    gk3_rt->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
     for (;;)
         gk3_bs->Stall(1000000);
 }
@@ -318,48 +228,57 @@ static int opt_bool(const char *v)
     return (v[0] == '0' || v[0] == '1') && !v[1] ? v[0] - '0' : -1;
 }
 
-/* systemd-boot 设的 LoaderBootCountPath（带计数的条目才有，"\loader\entries\x+2-1.conf"）取文件名；
- * 没有就用 LoaderEntrySelected（条目 id，小写，boot.c:1540-1541、:2697）。值不合规就是 NULL。 */
-static const char *entry_name(void)
+/* 第一级交来的键（规格 5.5、8.1）：gk3.s1 在且合规才算经第一级，其余几个键只在这时才认。值不合规时记异常日志、
+ * 按缺省处理（没有 dir、不是试启动、没有 s1why），不 fail-open：第一级的接口冻结，第二级不能因为它而起不来。 */
+static void parse_s1(const char *opts)
 {
-    static char out[128];
-    static uint8_t buf[512];
-    UINTN sz = sizeof(buf) - 2;
-    char a[256];
-    const char *base;
-    gk3_memset(buf, 0, sizeof(buf));
-    if (EFI_ERROR(gk3_getvar(u"LoaderBootCountPath", &gk3_guid_loader, NULL, buf, &sz))) {
-        sz = sizeof(buf) - 2;
-        gk3_memset(buf, 0, sizeof(buf));
-        if (EFI_ERROR(gk3_getvar(u"LoaderEntrySelected", &gk3_guid_loader, NULL, buf, &sz)))
-            return NULL;
+    static char v[160];
+    bool have_s1 = opt_get(opts, "gk3.s1=", v, sizeof(v));
+    if (have_s1 && gk3_s2_ver_ok(v)) {
+        s1.via = true;
+        gk3_memcpy(s1.s1, v, gk3_strlen(v) + 1);
+    } else if (have_s1) {
+        anomaly("s1: gk3.s1=%s is not a version string; treated as not loaded by the first stage", v);
     }
-    gk3_ucs2_to_ascii((const CHAR16 *)buf, sz / 2, a, sizeof(a));
-    base = a;
-    for (const char *q = a; *q; q++)
-        if (*q == '\\' || *q == '/')
-            base = q + 1;
-    size_t n = 0;
-    for (; base[n] && n + 1 < sizeof(out); n++) {
-        char c = base[n];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
-              c == '+' || c == '-'))
-            return NULL;
-        out[n] = c;
+    if (!s1.via) {
+        if (opt_get(opts, "gk3.ver=", v, sizeof(v)) || opt_get(opts, "gk3.trial=", v, sizeof(v)) ||
+            opt_get(opts, "gk3.s1why=", v, sizeof(v)) || opt_get(opts, "gk3.s1abi=", v, sizeof(v)))
+            notable("s1: gk3.ver / gk3.trial / gk3.s1why / gk3.s1abi without a valid gk3.s1: ignored");
+        gk3_logf("s1: not loaded by the first stage (no gk3.s1)\n");
+        return;
     }
-    out[n] = 0;
-    return n ? out : NULL;
-}
-
-/* 条目名里的 "-android-a." / "-android-a+" → 0（gk3boot-android-a+3.conf、<mid>-android-a.conf 都认）；没有 → -1 */
-static int slot_from_entry(const char *e)
-{
-    if (!e)
-        return -1;
-    for (const char *p = e; *p; p++)
-        if (!gk3_memcmp(p, "-android-", 9) && (p[9] == 'a' || p[9] == 'b') && (p[10] == '.' || p[10] == '+'))
-            return p[9] - 'a';
-    return -1;
+    if (!opt_get(opts, "gk3.s1abi=", v, sizeof(v)))
+        anomaly("s1: gk3.s1abi missing (first stage %s)", s1.s1);
+    else if (str_cmp(v, "1"))
+        notable("s1: first-stage ABI %s is not 1; using the keys of ABI 1", v);
+    if (opt_get(opts, "gk3.ver=", v, sizeof(v))) {
+        if (gk3_s2_ver_ok(v))
+            gk3_memcpy(s1.ver, v, gk3_strlen(v) + 1);
+        else
+            anomaly("s1: gk3.ver=%s is not a version string; not passed to Android", v);
+    } else {
+        anomaly("s1: gk3.ver missing (first stage %s)", s1.s1);
+    }
+    if (s1.ver[0] && !gk3_s2_ver_eq(s1.ver, GK3BOOT_VERSION))
+        notable("s1: loaded from the version directory %s, but this program is %s", s1.ver, GK3BOOT_VERSION);
+    if (opt_get(opts, "gk3.trial=", v, sizeof(v))) {
+        int t = opt_bool(v);
+        if (t < 0)
+            anomaly("s1: gk3.trial=%s is not 0|1; treated as 0", v);
+        s1.trial = t == 1;
+    }
+    if (opt_get(opts, "gk3.s1why=", v, sizeof(v))) {
+        uint16_t w = 0;
+        if (gk3_strlen(v) + 1 >= sizeof(v) || gk3_s1why_parse(v, &w) != GK3_OK)
+            anomaly("s1: gk3.s1why=%s is not a list of known reasons; ignored", v);
+        else
+            s1.why = w, gk3_memcpy(s1.why_s, v, gk3_strlen(v) + 1);
+    }
+    /* 第一级到这里的耗时（规格 5.7）：通用定时器从上电起计数，与开机时间线的其他读数对照 */
+    uint64_t hz = gk3_tick_hz();
+    gk3_logf("s1: first stage %s, version directory %s, trial %u, s1why %s; second stage entered at %llu ms on the "
+             "generic timer\n", s1.s1, s1.ver[0] ? s1.ver : "-", s1.trial, s1.why_s[0] ? s1.why_s : "-",
+             hz ? (unsigned long long)(T0 / (hz / 1000 ? hz / 1000 : 1)) : 0ull);
 }
 
 static void step_header(void)
@@ -368,7 +287,7 @@ static void step_header(void)
     char v[40];
     char ip[96];                   /* gk3.initrd 的值：ESP 路径，比 v[40] 长 */
     EFI_STATUS st;
-    int b, eb;
+    int b;
 
     gk3_logf("gk3boot %s  (S5: observe + action modes; docs/boot-entry-design.md E5)\n", GK3BOOT_VERSION);
     st = gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
@@ -383,16 +302,9 @@ static void step_header(void)
     if (self_li->LoadOptions && self_li->LoadOptionsSize >= 2)
         gk3_ucs2_to_ascii(self_li->LoadOptions, self_li->LoadOptionsSize / 2, opts, sizeof(opts));
     gk3_logf("load_options: \"%s\"\n", opts);
-    g_entry = entry_name();
 
-    /* hint 先定（选项解析失败的 fail-open 也要知道往哪个槽回落）：gk3.hint > 条目名里的 -android-<x> > a */
-    eb = slot_from_entry(g_entry);
-    g_target = eb >= 0 ? (unsigned)eb : 0;
     if (opt_get(opts, "gk3.hint=", v, sizeof(v)) && (opt.hint = slot_letter(v)) < 0)
         fail_open("options", "gk3.hint=%s is not a|b", v);
-    g_hint = opt.hint >= 0 ? (unsigned)opt.hint : g_target;
-    g_target = g_hint;
-
     if (opt_get(opts, "gk3.observe=", v, sizeof(v))) {
         if ((b = opt_bool(v)) < 0)
             fail_open("options", "gk3.observe=%s is not 0|1", v);
@@ -405,14 +317,6 @@ static void step_header(void)
     }
     if (opt_get(opts, "gk3.slot=", v, sizeof(v)) && (opt.force_slot = slot_letter(v)) < 0)
         fail_open("options", "gk3.slot=%s is not a|b", v);
-    if (opt_get(opts, "gk3.mid=", v, sizeof(v))) {
-        bool okm = gk3_strlen(v) == 32;
-        for (size_t i = 0; okm && i < 32; i++)
-            okm = is_hex(v[i]);
-        if (!okm)
-            fail_open("options", "gk3.mid=%s is not 32 lowercase hex digits", v);
-        gk3_memcpy(opt.mid, v, 33);
-    }
     if (opt_get(opts, "gk3.action=", v, sizeof(v))) {
         if (str_cmp(v, "fastboot") && str_cmp(v, "menu"))
             fail_open("options", "gk3.action=%s is not fastboot|menu", v);
@@ -422,12 +326,6 @@ static void step_header(void)
         if ((b = opt_bool(v)) < 0)
             fail_open("options", "gk3.fbtcp=%s is not 0|1", v);
         opt.fbtcp = b;
-    }
-    if (opt_get(opts, "gk3.hold=", v, sizeof(v))) {
-        unsigned h = 0;
-        for (const char *q = v; *q >= '0' && *q <= '9' && h < 1000; q++)
-            h = h * 10 + (unsigned)(*q - '0');
-        opt.hold = h > 30 ? 30 : h;
     }
     if (opt_get(opts, "gk3.initrd=", ip, sizeof(ip))) {
         /* 这条选项的值是一个 ESP 路径，比别的选项长，不放 v[40]；放不下就判非法，
@@ -456,9 +354,9 @@ static void step_header(void)
     g_fox = opt.initrd[0] != 0;
     if (g_fox && opt.action[0])
         fail_open("options", "gk3.initrd= and gk3.action= together are ambiguous (a recovery initrd, or the executor?)");
-    gk3_logf("mode: %s dispatch=%s force_slot=%c hint=_%c%s hold=%u s entry=%s\n", opt.observe ? "observe" : "action",
-             opt.dispatch ? "on" : "off", opt.force_slot < 0 ? '-' : 'a' + opt.force_slot, 'a' + g_hint,
-             opt.hint >= 0 ? "" : eb >= 0 ? " (from entry name)" : " (default)", opt.hold, g_entry ? g_entry : "-");
+    gk3_logf("mode: %s dispatch=%s force_slot=%c hint=%c\n", opt.observe ? "observe" : "action",
+             opt.dispatch ? "on" : "off", opt.force_slot < 0 ? '-' : 'a' + opt.force_slot,
+             opt.hint < 0 ? '-' : 'a' + opt.hint);
     if (opt.action[0] || opt.fbtcp)
         gk3_logf("executor options: action=%s fbtcp=%u\n", opt.action[0] ? opt.action : "-", opt.fbtcp);
     if (opt.observe) {
@@ -467,10 +365,11 @@ static void step_header(void)
         gk3_screenf("\n%s", gk3_lg.buf ? gk3_lg.buf : "");   /* 开头的换行：systemd-boot 可能把光标留在行中间 */
         log_ensure();
     } else {
-        /* 动作模式：正常路径不上屏幕、不写 ESP（§4.3.1、§4.12）；日志先只在内存里，出异常时才落盘 */
+        /* 动作模式：正常路径不上屏幕、不写 ESP（§4.3.1、§4.12）；日志先只在内存里，出异常时才写进 ESP */
         if (opt.force_slot >= 0)
             notable("gk3.slot=%c forces the slot in action mode: no tries are written for it", 'a' + opt.force_slot);
     }
+    parse_s1(opts);
 }
 
 /* ------------------------------------------------------------------ 0'. 整机序列号
@@ -885,7 +784,7 @@ static void rec_prepare(const uint8_t *m)
     const uint8_t *old = m + GK3_MISC_GK3_OFF;
     gk3_err re = gk3_rec_validate(old);
     if (re) {
-        /* 不是迁移（迁移要分派开关开着才做，§4.10）：只建一份空记录，不置迁移标记 */
+        /* 不是迁移（迁移只在分派开着时由 dispatch_clear 做，§4.10）：只建一份空记录，不置迁移标记 */
         gk3_rec_init(g_rec);
         gk3_logf("gk3rec: new v1 record (was: %s%s); migration marker NOT set here\n", gk3_strerror(re),
                  gk3_is_zero(old, GK3_REC_SIZE) ? ", all zero" : ", NOT all zero");
@@ -895,11 +794,20 @@ static void rec_prepare(const uint8_t *m)
     } else {
         gk3_memcpy(g_rec, old, GK3_REC_SIZE);
     }
+    /* 第一级不是按记录直接加载的（规格 4.1 事件 16）：随这次开机写回的记录一起记下 */
+    uint32_t aux = GK3_S1W_EV_AUX(s1.why);
+    if (s1.via && aux) {
+        gk3_rec_event_add(g_rec, GK3_EV_S2_FALLBACK, 0xff, aux);
+        gk3_logf("gk3rec: event s2_fallback (aux 0x%x, gk3.s1why=%s)\n", aux, s1.why_s);
+    }
 }
 
+/* 封签、写 misc+8 KiB、读回。写之前清掉停用的双系统字段（规格 4.2：旧 HAL 降级期间写入的请求作废）；
+ * 第二级版本块与本版不认识的字节原样带过 */
 static gk3_err rec_write(const char *what)
 {
     static uint8_t back[GK3_REC_SIZE];
+    gk3_rec_clear_retired(g_rec);
     gk3_rec_seal(g_rec);
     gk3_err e = misc_write(GK3_MISC_GK3_OFF, g_rec, GK3_REC_SIZE, back);
     if (e)
@@ -909,199 +817,6 @@ static gk3_err rec_write(const char *what)
         gk3_logf("gk3rec: written (%s), boot_streak=%u ok_streak=%u flags=0x%x (read back OK)\n", what,
                  gk3_rec_boot_streak(g_rec), gk3_rec_ok_streak(g_rec), gk3_rec_flags(g_rec));
     return e;
-}
-
-/* ------------------------------------------------------------------ 双系统（S15，设计稿 §4.9.3 / §4.9.4 / §4.4.4）
- *
- * 规则本身在 libgk3core（core/src/dual.c，主机单测 test/test_dual.c）；这里只做 UEFI 那一半：读 / 写 / 删 systemd-boot 的
- * LoaderEntryDefault 与 LoaderEntryOneShot、看 \EFI\Microsoft\Boot\bootmgfw.efi 在不在、复位。
- *   - 只在动作模式下写（观察模式只打 "would"，§4.12）；纯 Android（变量不存在、记录里没有双系统意图）时
- *     只多一次 GetVariable(LoaderEntryDefault)，不多写任何东西。
- *   - 去 Windows 的那一次：先把清掉标记的 GK3 记录写回 misc（读回），再写 OneShot=Windows 条目，冷复位；
- *     不扣 tries、不加 boot_streak、不预置。任何一步失败都改为照常启动 Android（不会循环：标记要么已清，要么还在、下次再试一次）。
- *     复位用 EfiResetCold，不是设计稿写的 Warm：Cold 是 fail-open 已在本机固件上验过的那条路（E6），NV 变量在复位前已落盘。
- *   - 正常路径不写 ESP 日志（每次切 Windows 都留一份会慢慢吃掉共用 ESP，U17）；只有写失败、不合法的默认值才算异常。 */
-
-static const CHAR16 kBootmgfw[] = u"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
-
-static struct {
-    int win;                   /* -1 = 还没看；0 / 1 = ESP 上有没有 bootmgfw.efi */
-    gk3_defvar var;            /* LoaderEntryDefault 进来时的样子 */
-    char value[96];            /* 它的原值（ASCII，非 ASCII 记成 '?'） */
-    bool default_windows;      /* 处理完 set_default / 不合法值之后：默认是不是 Windows */
-    bool preset;               /* 交接前预置 LoaderEntryOneShot = *-android-<x>.conf */
-    bool menu;                 /* next=sdboot-menu：已清掉，return EFI_SUCCESS 回 systemd-boot 菜单 */
-} dual = {-1, GK3_DEFVAR_ABSENT, "", false, false, false};
-
-static bool win_present(void)
-{
-    if (dual.win < 0) {
-        EFI_STATUS st = self_li ? gk3_file_exists(self_li->DeviceHandle, kBootmgfw) : EFI_NOT_FOUND;
-        dual.win = !EFI_ERROR(st);
-        gk3_logf("dual: \\EFI\\Microsoft\\Boot\\bootmgfw.efi %s\n", dual.win ? "present" : gk3_efi_strerror(st));
-    }
-    return dual.win;
-}
-
-/* Windows 条目的 id：安装器自写的 type1 条目 gk3-windows.conf（U22，id = 文件名，boot.c:1540-1541）优先，
- * 否则 systemd-boot 自动生成的 auto-windows（boot.c:2146-2148） */
-static const char *win_entry_id(void)
-{
-    return self_li && !EFI_ERROR(gk3_file_exists(self_li->DeviceHandle, u"\\loader\\entries\\gk3-windows.conf"))
-               ? "gk3-windows.conf"
-               : "auto-windows";
-}
-
-static void read_default_var(void)
-{
-    static uint8_t buf[200];
-    UINTN sz = sizeof(buf) - 2;
-    gk3_memset(buf, 0, sizeof(buf));
-    EFI_STATUS st = gk3_getvar(u"LoaderEntryDefault", &gk3_guid_loader, NULL, buf, &sz);
-    dual.value[0] = 0;
-    if (st == EFI_NOT_FOUND) {
-        dual.var = GK3_DEFVAR_ABSENT;
-        return;
-    }
-    if (st == EFI_BUFFER_TOO_SMALL) {      /* 存在、但长得不像任何条目 id */
-        gk3_memcpy(dual.value, "(too long)", 11);
-        dual.var = GK3_DEFVAR_OTHER;
-        return;
-    }
-    if (EFI_ERROR(st)) {                   /* 读不出：什么都不做（不去删一个看不见的东西） */
-        gk3_logf("dual: GetVariable(LoaderEntryDefault): %s; treated as absent\n", gk3_efi_strerror(st));
-        dual.var = GK3_DEFVAR_ABSENT;
-        return;
-    }
-    gk3_ucs2_to_ascii((const CHAR16 *)buf, sz / 2, dual.value, sizeof(dual.value));
-    dual.var = gk3_defvar_classify(dual.value);
-}
-
-static const char *const defvar_name[] = {"absent", "windows-entry", "NOT-LEGAL"};
-static const char *const setdef_name[] = {"none", "windows", "android"};
-
-/* §4.9.3 a、b（动作模式，g_rec 已备好）：删不合法的 LoaderEntryDefault、应用 set_default 请求、更新默认系统缓存 */
-static void dual_defaults(void)
-{
-    gk3_def_plan p;
-    gk3_setdef req = gk3_rec_set_default_req(g_rec);
-    read_default_var();
-    bool win = (dual.var == GK3_DEFVAR_WINDOWS || req == GK3_SETDEF_WINDOWS) ? win_present() : false;
-    gk3_dual_plan_default(g_rec, dual.var, win, &p);
-    dual.default_windows = p.default_windows;
-    if (dual.var != GK3_DEFVAR_ABSENT || req != GK3_SETDEF_NONE)
-        gk3_logf("dual: LoaderEntryDefault=\"%s\" (%s) set_default=%s -> %s; default %s\n", dual.value,
-                 defvar_name[dual.var], setdef_name[req],
-                 p.action == GK3_DEFACT_DELETE ? "delete" : p.action == GK3_DEFACT_SET_WINDOWS ? "set Windows" : "keep",
-                 p.default_windows ? "Windows" : "Android");
-    EFI_STATUS st = EFI_SUCCESS;
-    const char *id = NULL;
-    if (p.action == GK3_DEFACT_DELETE)
-        st = gk3_bli_set(u"LoaderEntryDefault", NULL);
-    else if (p.action == GK3_DEFACT_SET_WINDOWS)
-        st = gk3_bli_set(u"LoaderEntryDefault", id = win_entry_id());
-    if (EFI_ERROR(st)) {
-        dual.default_windows = p.default_windows_before;
-        if (p.applied != GK3_SETDEF_NONE)
-            gk3_rec_event_add(g_rec, GK3_EV_INTENT_DROPPED, GK3_DROP_VAR_FAILED, GK3_INTENT_SET_DEFAULT);
-        anomaly("dual: %s LoaderEntryDefault failed: %s; the default stays %s", id ? "writing" : "deleting",
-                gk3_efi_strerror(st), dual.default_windows ? "Windows" : "Android");
-    } else if (p.action != GK3_DEFACT_NONE) {
-        gk3_logf("dual: LoaderEntryDefault %s%s (read back OK)\n", id ? "= " : "deleted", id ? id : "");
-        if (p.reset)
-            notable("dual: LoaderEntryDefault=\"%s\" is not a Windows entry id (§4.9.3): deleted (= default Android), "
-                    "event default_reset", dual.value);
-    }
-    gk3_rec_put_default_os(g_rec, dual.default_windows ? GK3_OS_WINDOWS : GK3_OS_ANDROID);
-}
-
-/* §4.9.3 d：标记已在 g_rec 里清掉。先写 misc（读回），再写 OneShot = Windows 条目，冷复位。失败就返回（调用方照常启动 Android） */
-static void go_windows(gk3_intent why)
-{
-    const char *id = win_entry_id();
-    const char *what = why == GK3_INTENT_NEXT_WINDOWS ? "next=windows" : "clean_poweroff (default Windows)";
-    if (rec_write("to-windows")) {
-        anomaly("dual: %s: GK3 record not written, so the mark is not cleared on disk; NOT going to Windows "
-                "(booting Android)", what);
-        return;
-    }
-    EFI_STATUS st = gk3_bli_set(u"LoaderEntryOneShot", id);
-    if (EFI_ERROR(st)) {
-        gk3_rec_event_add(g_rec, GK3_EV_INTENT_DROPPED, GK3_DROP_VAR_FAILED, why);
-        anomaly("dual: %s: SetVariable(LoaderEntryOneShot=%s): %s; booting Android instead", what, id,
-                gk3_efi_strerror(st));
-        return;
-    }
-    gk3_logf("dual: %s -> LoaderEntryOneShot=%s written, read back OK; tries / streak untouched; "
-             "ResetSystem(EfiResetCold) (t=%llu ms)\n", what, id, MS());
-    gk3_log_close(&g_log);
-    gk3_rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
-    gk3_screenf("!! ResetSystem returned; waiting for the %u s watchdog\n", WATCHDOG_SEC);
-    for (;;)
-        gk3_bs->Stall(1000000);
-}
-
-/* 启动菜单选了 Windows：直接链式加载 bootmgfw（12-09 实测本机固件拉得起来），不写 OneShot、不冷重启。
- * 用 ESP 句柄的设备路径拼上文件路径去 LoadImage（不从缓冲区加载）：bootmgfw 靠 LoadedImage 的 DeviceHandle / FilePath
- * 找到自己所在的 ESP 和 BCD。前提是 BitLocker 关着（gk3boot 进了 Windows 的度量链）。只在失败或 Windows 返回时回来。 */
-static void chain_windows(void)
-{
-    const EFI_DEVICE_PATH_PROTOCOL *dev = self_li ? gk3_dp_of(self_li->DeviceHandle) : NULL;
-    if (gk3_dp_size(dev) < 4) {
-        anomaly("menu: windows: no device path for the ESP; booting Android");
-        return;
-    }
-    EFI_DEVICE_PATH_PROTOCOL *dp = gk3_file_dp(self_li->DeviceHandle, kBootmgfw);   /* efi/lib/gk3bli.c */
-    if (!dp)
-        return;
-    EFI_HANDLE h = NULL;
-    EFI_STATUS st = gk3_bs->LoadImage(FALSE, gk3_image, dp, NULL, 0, &h);
-    gk3_free(dp);
-    if (EFI_ERROR(st)) {
-        anomaly("menu: windows: LoadImage(bootmgfw.efi): %s; booting Android", gk3_efi_strerror(st));
-        return;
-    }
-    gk3_logf("menu: windows: StartImage(bootmgfw.efi) (t=%llu ms)\n", MS());
-    gk3_log_close(&g_log);
-    /* 同固件 BDS 启动选项的 5 分钟（edk2 BmBoot.c:2148）；ExitBootServices 会关掉它 */
-    gk3_bs->SetWatchdogTimer(300, WATCHDOG_CODE, 0, NULL);
-    st = gk3_bs->StartImage(h, NULL, NULL);
-    gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
-    anomaly("menu: windows: bootmgfw.efi returned %s; booting Android", gk3_efi_strerror(st));
-}
-
-/* §4.9.3 e：默认是 Windows 时，交接前预置 OneShot = *-android-<x>.conf（通配：计数用完的入口条目照常排到最后，
- * boot.c:1771-1784 只做 fnmatch）。x 取这次要启动的槽（与设计稿的 hint 只在入口计数全用完、落到直连条目时有差别，
- * 那时落到正在跑的这个槽更稳）。失败只记异常：之后 Android 里的重启会落进 Windows，不挡这次启动。 */
-static void preset_oneshot(void)
-{
-    char v[24];
-    if (!dual.preset)
-        return;
-    gk3_snprintf(v, sizeof(v), "*-android-%c.conf", 'a' + (g_slot & 1));
-    EFI_STATUS st = gk3_bli_set(u"LoaderEntryOneShot", v);
-    if (EFI_ERROR(st))
-        anomaly("dual: default is Windows but presetting LoaderEntryOneShot=%s failed: %s (a reboot from Android "
-                "will land in Windows)", v, gk3_efi_strerror(st));
-    else
-        gk3_logf("dual: default is Windows: LoaderEntryOneShot=%s preset (read back OK)\n", v);
-}
-
-/* 观察模式：只说会怎么做 */
-static void dual_observe(const uint8_t *rec)
-{
-    read_default_var();
-    bool win = dual.var == GK3_DEFVAR_WINDOWS ? win_present() : false;
-    bool valid = !gk3_rec_validate(rec);
-    gk3_next_kind nk = valid ? gk3_rec_next(rec, NULL) : GK3_NEXT_NONE;
-    bool cp = valid && gk3_rec_clean_poweroff(rec);
-    gk3_setdef req = valid ? gk3_rec_set_default_req(rec) : GK3_SETDEF_NONE;
-    if (dual.var == GK3_DEFVAR_ABSENT && nk != GK3_NEXT_WINDOWS && nk != GK3_NEXT_SDBOOT_MENU && !cp && !req)
-        return;
-    gk3_logf("would (action): dual: LoaderEntryDefault=\"%s\" (%s%s) set_default=%s next=%u clean_poweroff=%u "
-             "(nothing written in observe mode; no OneShot preset)\n", dual.value, defvar_name[dual.var],
-             dual.var == GK3_DEFVAR_WINDOWS ? (win ? ", bootmgfw present" : ", bootmgfw ABSENT") : "",
-             setdef_name[req], nk, cp);
 }
 
 /* 启动 Android 的那一次（动作模式）：boot_streak +1、ok_streak、回落事件、分派关时的 BCB 记录。bcb_done = 这份 BCB
@@ -1114,6 +829,15 @@ static void rec_android(const uint8_t *m, const gk3_bcb_info *bi, const gk3_sel 
     gk3_rec_set_ok_streak(g_rec, confirmed ? (uint8_t)(ok == 255 ? 255 : ok + 1) : 0);
     uint8_t streak = gk3_rec_inc_boot_streak(g_rec);
     gk3_snprintf(g_streak, sizeof(g_streak), "%u", streak);
+    /* last_slot（规格 4.1，P11）：这次启动 Android 的槽，下次 BCAB 无效时作提示槽。版本块不在时随之建一个空块 */
+    {
+        gk3_s2rec v;
+        gk3_rec_s2_get(g_rec, &v);
+        if (!v.present)
+            v.trial_slot = GK3_S2_SLOT_ANY;
+        v.last_slot = (uint8_t)(g_slot + 1);
+        gk3_rec_s2_put(g_rec, &v);
+    }
 
     /* 回落：只在"进入回落"的那一次记事件、写 ESP 日志（之后 active 槽一直是那个 tries 0 的槽，每次都会算成回落） */
     bool fb = opt.force_slot < 0 && s->kind == GK3_SEL_BOOT && s->fallback;
@@ -1220,13 +944,6 @@ static bool g_recovery;                /* 这一次启动boot_x里的recovery（
 /* 交给recovery之前的写：只有GK3记录（分派计数）。BCB不动，由recovery读、做完再清 */
 static void commit_recovery(const gk3_bcb_info *bi, const gk3_disp_plan *dp)
 {
-    gk3_dual_boot db;
-    /* 与进执行端相同：Android有待办 ⇒ next=windows / clean_poweroff作废；默认Windows时预置OneShot，
-     * recovery重启之后回Android */
-    gk3_dual_plan_boot(g_rec, dual.default_windows, true, true, &db);
-    dual.preset = db.preset_oneshot;
-    if (db.dropped)
-        gk3_logf("dual: entering recovery: intents dropped (mask %u)\n", db.dropped);
     notable("recovery: BCB \"%s\" (%s) -> boot_%c's recovery, entry %u of %u; BCB left for the recovery; tries NOT "
             "decremented, boot_streak NOT counted", bi->command, gk3_bcb_kind_name(bi->kind), 'a' + g_slot, dp->count,
             GK3_RECOVERY_MAX_ENTRIES);
@@ -1239,7 +956,7 @@ static void commit_recovery(const gk3_bcb_info *bi, const gk3_disp_plan *dp)
 
 /* ------------------------------------------------------------------ 2''. 启动菜单
  *
- * 只列这一次真的走得通的项：recovery 要这一槽的 boot_x 带 recovery，刷机模式要 ESP 上有执行端，Windows 要有 bootmgfw。
+ * 只列这一次真的走得通的项：recovery 要这一槽的 boot_x 带 recovery，刷机模式要本版本目录里有执行端。
  * 菜单里等人选，期间关掉自己的看门狗，选完重设。 */
 static bool executor_present(void)
 {
@@ -1255,14 +972,12 @@ static bool executor_present(void)
 
 static gk3_pick menu_pick(void)
 {
-    unsigned items = GK3_PICK_BIT(GK3_PICK_ANDROID) | GK3_PICK_BIT(GK3_PICK_SDBOOT) | GK3_PICK_BIT(GK3_PICK_POWEROFF);
+    unsigned items = GK3_PICK_BIT(GK3_PICK_ANDROID) | GK3_PICK_BIT(GK3_PICK_POWEROFF);
     if (!have_boot(g_slot) &&
         boot_has(GK3_RD_FIRST_STAGE | GK3_RD_RECOVERY) == (GK3_RD_FIRST_STAGE | GK3_RD_RECOVERY))
         items |= GK3_PICK_BIT(GK3_PICK_RECOVERY);
     if (executor_present())
         items |= GK3_PICK_BIT(GK3_PICK_FASTBOOT);
-    if (win_present())
-        items |= GK3_PICK_BIT(GK3_PICK_WINDOWS);
     gk3_logf("menu: opened; items 0x%x (t=%llu ms)\n", items, MS());
     if (opt.menupick >= 0) {
         gk3_logf("menu: gk3.menupick=%s\n", gk3_pick_name((gk3_pick)opt.menupick));
@@ -1306,6 +1021,22 @@ static void step_misc(void)
     else
         gk3_logf("gk3rec: valid%s boot_streak=%u ok_streak=%u flags=0x%x\n", migrated ? " migrated" : " not-migrated",
                  gk3_rec_boot_streak(rec), gk3_rec_ok_streak(rec), gk3_rec_flags(rec));
+    /* 第二级版本块（第一级的事，这里只读）：last_slot 作 BCAB 无效时的提示槽（规格 P11） */
+    gk3_s2rec s2;
+    if (re)
+        gk3_memset(&s2, 0, sizeof(s2));
+    else
+        gk3_rec_s2_get(rec, &s2);
+    if (s2.present)
+        gk3_logf("gk3rec: s2 cur=%s trial=%s state=%u left=%u last_slot=%u\n", s2.cur_ver[0] ? s2.cur_ver : "-",
+                 s2.trial_ver[0] ? s2.trial_ver : "-", s2.trial_state, s2.trial_left, s2.last_slot);
+    if (opt.hint >= 0)
+        g_hint = (unsigned)opt.hint;
+    else if (s2.last_slot)
+        g_hint = s2.last_slot - 1u;
+    else
+        g_hint = 0;
+    gk3_logf("hint: _%c (%s)\n", 'a' + g_hint, opt.hint >= 0 ? "gk3.hint" : s2.last_slot ? "last_slot" : "default");
     if (opt.observe) {
         if (opt.action[0])
             gk3_logf("would (action): gk3.action=%s -> executor (NOT done)\n", opt.action);
@@ -1314,7 +1045,6 @@ static void step_misc(void)
                      bi.kind == GK3_BCB_NONE ? "BCB empty, " : "clear BCB without executing it, ");
         else
             gk3_logf("would (action): BCB -> %s (NOT done)\n", bcb_would(bi.kind));
-        dual_observe(rec);
     }
 
     /* BCAB + virtual_ab → 选槽（§4.3.2）；在副本上算，动作模式下写回的就是这份副本 */
@@ -1364,7 +1094,6 @@ static void step_misc(void)
         g_event = s.kind == GK3_SEL_BOOT && s.fallback ? "fallback" : s.kind == GK3_SEL_BCAB_INVALID ? "bcab_invalid"
                                                                                                     : "none";
     }
-    g_target = g_slot;
 
     /* gk3.initrd 给了：进入第三方 recovery（TWRP/OrangeFox）。
      *
@@ -1379,24 +1108,10 @@ static void step_misc(void)
      *   - 不碰 BCB（recovery 自己按需读，本入口不为它清任何请求）；
      *   - 不扣 tries_remaining、不计 boot_streak（与 §2.4 里"交给 recovery 不计数"同一条约定）；
      *   - 不追加 androidboot.force_normal_boot（带上反而会启动 Android）。
-     *   - 但会按 §4.9.3"预置 OneShot"：默认系统是 Windows 时预置 LoaderEntryOneShot，recovery 重启后回
-     *     Android。这与 BCB 触发的那条 recovery（commit_recovery）同一条约定——否则从这里重启会落进
-     *     Windows。只读 LoaderEntryDefault 与 ESP，不改 GK3 记录、不删不合法的默认变量。
      * 内核与 DTB 仍取自当前槽的 boot_x —— 内核跟着 OTA 走，不会停在旧版本。 */
     if (g_fox) {
         g_recovery = true;
         g_event = "fox";
-        /* 默认系统是 Windows 时预置 OneShot（§4.9.3），让 recovery 重启后回 Android——
-         * 与 BCB 触发的那条 recovery 一致。这里只做"预置"这一件事：不调 dual_defaults（那会删
-         * 不合法的 LoaderEntryDefault、写 GK3 记录），也不调 gk3_dual_plan_boot（那会作废 next /
-         * clean_poweroff 意图并落盘）。观察模式照旧不写任何东西。 */
-        if (!opt.observe) {
-            read_default_var();
-            dual.preset = dual.var == GK3_DEFVAR_WINDOWS && win_present();
-            gk3_logf("dual: fox: LoaderEntryDefault is %s; LoaderEntryOneShot %s\n",
-                     dual.preset ? "a Windows entry" : "not Windows",
-                     dual.preset ? "will be preset" : "needs no preset");
-        }
         gk3_logf("fox: boot the third-party recovery %s with boot_%c's kernel, androidboot.slot_suffix=_%c "
                  "(BCB/tries/streak untouched)\n",
                  opt.initrd, 'a' + g_slot, 'a' + g_slot);
@@ -1405,7 +1120,7 @@ static void step_misc(void)
     }
 
     /* —— 动作模式：执行端的去向（S7c）—— */
-    bool bcb_done = false, bcb_pending = false;
+    bool bcb_done = false;
     if (!opt.observe) {
         static uint8_t rec_save[GK3_REC_SIZE];
         gk3_disp_plan dp;
@@ -1415,39 +1130,14 @@ static void step_misc(void)
 
         gk3_memset(&dp, 0, sizeof(dp));
         rec_prepare(m);
-        /* S15 §4.9.3 a、b：默认系统（不合法的 LoaderEntryDefault、set_default 请求、缓存）。在存 rec_save 之前做：
-         * 下面"执行端不可用 → 退回进来时的记录"不该把已经写了变量的那一步也退掉 */
-        dual_defaults();
-        /* §4.2 第 4 步、§4.4.4：next=sdboot-menu（执行端留下的"下次停在 systemd-boot 菜单"）早于 BCB 分派 */
-        if (gk3_rec_next(g_rec, NULL) == GK3_NEXT_SDBOOT_MENU) {
-            gk3_dual_boot db;
-            gk3_dual_plan_boot(g_rec, dual.default_windows, false, true, &db);
-            if (!rec_write("sdboot-menu")) {
-                gk3_logf("dual: next=sdboot-menu consumed: returning EFI_SUCCESS to systemd-boot (menu without "
-                         "countdown, boot.c:2971-2976); tries / streak untouched\n");
-                gk3_screenf("gk3boot: next=sdboot-menu -> back to the boot menu\n");
-                dual.menu = true;
-                gk3_free_pages(m, GK3_MISC_READ_SIZE);
-                return;
-            }
-            /* 写不进去：不回菜单（否则每次开机都停在菜单），照常往下走；内存里已清，rec_android 会再试着写 */
-        }
         gk3_memcpy(rec_save, g_rec, GK3_REC_SIZE);
         gk3_pick pick = g_menu ? menu_pick() : GK3_PICK_ANDROID;
         switch (pick) {
         case GK3_PICK_RECOVERY:
-            /* 同第三方 recovery 那条（g_fox）的约定：不碰 BCB、不扣 tries、不计 boot_streak；默认 Windows 时预置 OneShot */
+            /* 同第三方 recovery 那条（g_fox）的约定：不碰 BCB、不扣 tries、不计 boot_streak */
             g_recovery = true;
             g_event = "menu-recovery";
-            dual.preset = dual.default_windows;
             notable("menu: recovery -> boot_%c's recovery; BCB / tries / streak untouched", 'a' + g_slot);
-            gk3_free_pages(m, GK3_MISC_READ_SIZE);
-            return;
-        case GK3_PICK_WINDOWS:
-            chain_windows();                       /* 只在失败时回来：照常启动 Android */
-            break;
-        case GK3_PICK_SDBOOT:
-            dual.menu = true;
             gk3_free_pages(m, GK3_MISC_READ_SIZE);
             return;
         case GK3_PICK_POWEROFF:
@@ -1488,7 +1178,6 @@ static void step_misc(void)
             case GK3_DISP_EXECUTOR:
                 why = gk3_bcb_kind_name(dp.why);
                 from_bcb = true;
-                bcb_pending = true;       /* S15：这份 BCB 这一版会执行 = Android 待办（执行端不可用时也算） */
                 break;
             case GK3_DISP_RECOVERY:
                 commit_recovery(&bi, &dp);
@@ -1497,7 +1186,6 @@ static void step_misc(void)
             case GK3_DISP_RECOVERY_LOOP:
                 why = "recovery_loop";
                 from_bcb = true;
-                bcb_pending = true;
                 break;
             case GK3_DISP_NONE:
                 break;
@@ -1524,15 +1212,6 @@ static void step_misc(void)
                     gk3_rec_event_add(g_rec, GK3_EV_REFUSED_MERGING, (uint8_t)s.slot, GK3_MERGE_MERGING);
                 } else if (!str_cmp(why, "recovery_loop")) {
                     gk3_rec_event_add(g_rec, GK3_EV_RECOVERY_LOOP, (uint8_t)g_slot, (uint32_t)dp.why);
-                }
-                /* S15：进执行端 = Android 待办 ⇒ next=windows / clean_poweroff 作废；默认 Windows 时同样预置 OneShot
-                 * （执行端里 reboot 之后回 Android，而不是落进默认的 Windows） */
-                {
-                    gk3_dual_boot db;
-                    gk3_dual_plan_boot(g_rec, dual.default_windows, true, true, &db);
-                    dual.preset = db.preset_oneshot;
-                    if (db.dropped)
-                        gk3_logf("dual: entering the executor: intents dropped (mask %u)\n", db.dropped);
                 }
                 notable("executor: why=%s%s slot=_%c (kernel boot_%c); tries NOT decremented, boot_streak NOT counted",
                         why, from_bcb ? " (from BCB)" : opt.action[0] ? " (gk3.action)" : "", 'a' + g_slot,
@@ -1570,14 +1249,14 @@ static void step_misc(void)
         }
     }
 
-    /* 不进执行端：Android（两槽都不可启动 / 合并中不许换槽 → 直连条目） */
+    /* 不进执行端：Android（两槽都不可启动 / 合并中不许换槽而执行端没用上 → fail-open） */
     if (opt.force_slot < 0) {
         if (s.kind == GK3_SEL_NOSLOT)
-            /* 本该进执行端（why=noslot）；分派关 / 观察模式 → 直连条目（今天的路，不猜槽：用 active 槽） */
+            /* 本该进执行端（why=noslot）；分派关 / 观察模式 */
             fail_open("decision", "noslot: neither slot is bootable; executor not used (%s)",
                       opt.observe ? "observe mode" : "dispatch off");
         if (s.kind == GK3_SEL_MERGING)
-            /* §4.3.2-4：合并中不换槽 —— 不回落到另一槽 → active 槽的直连条目 */
+            /* §4.3.2-4：合并中不换槽 —— 不回落到另一槽 */
             fail_open("decision", "merging: active slot _%c is not bootable while a snapshot merge is in progress; "
                       "refusing to fall back to _%c (§4.3.2-4); executor not used (%s)", 'a' + s.slot,
                       'a' + (s.slot ^ 1), opt.observe ? "observe mode" : "dispatch off");
@@ -1588,23 +1267,6 @@ static void step_misc(void)
     }
 
     if (!opt.observe) {
-        /* 0) S15 §4.9.3 c、d、e：去不去 Windows。"Android 待办" = 这份 BCB 这一版会执行、强制槽、BCAB 无效（HAL 要重建）、
-         *    选中的槽在扣 tries（OTA 后的新槽）、上一次没走到开机完成（HAL 没清 boot_streak）；next=slot:x 由 libgk3core 算。
-         *    分派关时 BCB 只记录不执行，不算待办（否则一份留着的 BCB 会永远挡住"重启到 Windows"）。 */
-        bool pending = bcb_pending || opt.force_slot >= 0 || s.kind != GK3_SEL_BOOT || s.decremented ||
-                       gk3_rec_boot_streak(g_rec) > 0;
-        gk3_next_kind nk = gk3_rec_next(g_rec, NULL);
-        bool cp = gk3_rec_clean_poweroff(g_rec), want = nk == GK3_NEXT_WINDOWS || cp;
-        gk3_dual_boot db;
-        gk3_dual_plan_boot(g_rec, dual.default_windows, want ? win_present() : false, pending, &db);
-        if (want)
-            gk3_logf("dual: next=%u clean_poweroff=%u default=%s pending=%u -> %s%s\n", nk, cp,
-                     dual.default_windows ? "Windows" : "Android", pending,
-                     db.kind == GK3_DUAL_WINDOWS ? "Windows" : "Android",
-                     db.dropped ? " (intents dropped, event intent_dropped)" : "");
-        if (db.kind == GK3_DUAL_WINDOWS)
-            go_windows(db.why);            /* 只在失败时回来 */
-        dual.preset = dual.default_windows;
         /* 1) 扣 tries（§4.3.2-3）：写 → Flush → 读回比对；写不进去就不启动这一槽（没扣到 tries 的未确认槽可能一直起不来） */
         if (s.decremented && opt.force_slot < 0) {
             gk3_err e = misc_write(GK3_MISC_BCAB_OFF, copy, 32, back);
@@ -1645,9 +1307,20 @@ static CHAR16 *g_cmdline16;
 static void step_cmdline(void)
 {
     static char base[GK3_BOOT_ARGS_SIZE + GK3_BOOT_EXTRA_ARGS_SIZE + 8], out[4096];
-    gk3_android_args a = {g_slot, "gk3boot-" GK3BOOT_VERSION, g_event, g_entry, opt.observe ? "observe" : "action",
-                          !opt.observe && g_streak[0] ? g_streak : NULL, !opt.observe && opt.dispatch ? "1" : NULL,
-                          g_serial[0] ? g_serial : NULL, false};
+    /* 规格 8.10：经第一级时多 s1 / dir，试启动另有 trial，第一级不是按记录直接加载时另有 s1why */
+    gk3_android_args a = {
+        .slot = g_slot,
+        .bootloader = "gk3boot-" GK3BOOT_VERSION,
+        .event = g_event,
+        .s1 = s1.via ? s1.s1 : NULL,
+        .dir = s1.via && s1.ver[0] ? s1.ver : NULL,
+        .trial = s1.via && s1.trial,
+        .s1why = s1.via && s1.why_s[0] ? s1.why_s : NULL,
+        .mode = opt.observe ? "observe" : "action",
+        .streak = !opt.observe && g_streak[0] ? g_streak : NULL,
+        .dispatch = !opt.observe && opt.dispatch ? "1" : NULL,
+        .serialno = g_serial[0] ? g_serial : NULL,
+    };
     long bn = gk3_bootimg_cmdline(&boot.b, base, sizeof(base));
     if (bn < 0)
         fail_open("cmdline", "boot.img cmdline does not fit");
@@ -1681,14 +1354,6 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     step_serial();
     step_disk();
     step_misc();
-    if (dual.menu) {
-        /* S15 next=sdboot-menu：唯一允许 return SUCCESS 的情况（§4.12 第 5 条）—— systemd-boot 停在不倒计时的菜单上。
-         * 先撤掉自己的 120 s 看门狗（systemd-boot 等按键时自己会再设 5 分钟的，console.c:94-96） */
-        gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
-        gk3_logd("gk3boot.result=sdboot-menu t=%llu ms\n", MS());
-        gk3_log_close(&g_log);
-        return EFI_SUCCESS;
-    }
     gk3_bootimg *b = &boot.b;
     gk3_linux L = {
         .dtb_len = 0,
@@ -1703,7 +1368,6 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         L.dtb = boot.img + b->dtb_off;
         L.dtb_len = b->dtb_size;
         L.cmdline = ex.cmdline16;
-        preset_oneshot();
         gk3_logf("gk3boot: booting the executor (why=%s) with boot_%c's kernel via H2 (t=%llu ms)\n", ex.why,
                  'a' + boot.slot, MS());
         EFI_STATUS r = gk3_linux_boot(&L, pre_start, &stage);
@@ -1726,7 +1390,6 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     L.dtb = boot.img + b->dtb_off;
     L.dtb_len = b->dtb_size;
     L.cmdline = g_cmdline16;
-    preset_oneshot();
     /* 第三方 recovery：同一个 boot_x 的内核与 dtb，initrd 换成 ESP 上那一份 */
     if (g_fox) {
         L.initrd = fox.img;

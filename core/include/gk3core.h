@@ -333,9 +333,8 @@ uint8_t gk3_vab_effective(const gk3_vab *v, unsigned current_slot);
  *   529  reserved[...]（全零；v1 的老读者不看这些字节，老写者整份原样带过 ⇒ 扩字段不升版本）
  *   1024 events[GK3_EV_N]，每条 16 字节：seq u32 / code u16 / slot u8 / flags u8（bit0 已通知）/ aux u32 / reserved u32
  *   2044 crc32 u32 = CRC32(前 2044 字节)
- * 停用的字段（flags bit2、21、22、360、361；事件码 10–13）不挪作他用：除了降级期间的旧 HAL 已没有新的写者，
- * gk3_rec_clear_retired 把它们清零（旧 HAL 写入的请求因此作废）。第二级删除双系统代码之前仍读写它们，
- * 见下面标"停用"的接口。
+ * 停用的字段（flags bit2、21、22、360、361；事件码 10–13）不挪作他用：除了降级期间的旧 HAL 已没有写者，
+ * 第二级写记录前用 gk3_rec_clear_retired 把它们清零（旧 HAL 写入的请求因此作废），也不再有读取它们的接口。
  */
 #define GK3_REC_MAGIC   0x52334B47u
 #define GK3_REC_VERSION 1u
@@ -349,32 +348,15 @@ typedef enum {
     GK3_EV_BCB_IGNORED,     /* 分派开关关着时看到一份新的非空 BCB：只记录、不消费（aux = gk3_bcb_kind） */
     /* —— S15 双系统（§4.9.3、§4.9.4）；停用：不再产生，名字保留以便看旧事件 —— */
     GK3_EV_DEFAULT_RESET,   /* 10 LoaderEntryDefault 不是合法值（不是 Windows 条目 id），入口删掉了它（= 默认 Android） */
-    GK3_EV_INTENT_DROPPED,  /* 11 双系统意图作废：aux = gk3_intent（哪一个），slot = gk3_drop_why（为什么） */
-    GK3_EV_TO_WINDOWS,      /* 12 入口转去了 Windows：aux = gk3_intent（next=windows 还是 clean_poweroff） */
-    GK3_EV_DEFAULT_SET,     /* 13 应 set_default 请求改了默认系统：aux = gk3_os（改成了什么），slot = 0 成功 / 1 写变量失败 */
+    GK3_EV_INTENT_DROPPED,  /* 11 双系统意图作废：aux 1 next=windows / 2 clean_poweroff / 3 set_default；
+                             *    slot 1 Android 有待办 / 2 没有 bootmgfw.efi / 3 写变量失败 */
+    GK3_EV_TO_WINDOWS,      /* 12 入口转去了 Windows：aux 1 next=windows / 2 clean_poweroff */
+    GK3_EV_DEFAULT_SET,     /* 13 应 set_default 请求改了默认系统：aux 1 Android / 2 Windows，slot 0 成功 / 1 写变量失败 */
     GK3_EV_RECOVERY_LOOP,   /* 14 同一份BCB交给boot镜像里的recovery 3次仍未清除，第4次改进执行端菜单：aux = gk3_bcb_kind */
     /* —— 两级加载（第一级 + 版本目录里的第二级）—— */
     GK3_EV_S2_TRIAL_FAILED, /* 15 试启动版本失败：slot = trial_slot，aux = 原因（GK3_S2F_*）；由写 trial_state=2 的一方追加 */
     GK3_EV_S2_FALLBACK,     /* 16 第二级不是按记录直接加载的：slot = 0xFF，aux = GK3_S1W_EV_AUX(gk3.s1why)；第二级追加 */
 } gk3_ev_code;
-
-/* —— 停用的双系统接口（偏移 21、22、360、361 与 flags bit2）：只剩第二级尚未删除的双系统代码在用，随它一起删除 —— */
-typedef enum {
-    GK3_NEXT_NONE = 0, GK3_NEXT_SDBOOT_MENU = 1, GK3_NEXT_SLOT = 2,
-    GK3_NEXT_WINDOWS = 3,   /* S15：下一次开机去 Windows 一次（Parts "重启到 Windows"，§4.9.4） */
-} gk3_next_kind;
-
-/* S15：一次性"设默认系统"请求（偏移 360）与默认系统缓存（偏移 361） */
-typedef enum { GK3_SETDEF_NONE = 0, GK3_SETDEF_WINDOWS = 1, GK3_SETDEF_ANDROID = 2 } gk3_setdef;
-typedef enum { GK3_OS_UNKNOWN = 0, GK3_OS_ANDROID = 1, GK3_OS_WINDOWS = 2 } gk3_os;
-/* 事件 INTENT_DROPPED / TO_WINDOWS 的 aux */
-typedef enum { GK3_INTENT_NEXT_WINDOWS = 1, GK3_INTENT_CLEAN_POWEROFF = 2, GK3_INTENT_SET_DEFAULT = 3 } gk3_intent;
-/* 事件 INTENT_DROPPED 的 slot 字段：为什么作废 */
-typedef enum {
-    GK3_DROP_ANDROID_PENDING = 1,   /* Android 有待办（BCB 要执行、新槽 tries 计数中、上次没开机完成、要进执行端、next=slot/sdboot-menu…） */
-    GK3_DROP_NO_WINDOWS = 2,        /* ESP 上没有 \EFI\Microsoft\Boot\bootmgfw.efi */
-    GK3_DROP_VAR_FAILED = 3,        /* 写 LoaderEntryOneShot 失败（入口改为启动 Android） */
-} gk3_drop_why;
 
 #define GK3_REC_F_MIGRATED    0x1u
 #define GK3_REC_F_IN_FALLBACK 0x2u  /* 上一次是回落启动：回落只在"进入"的那一次记事件、写 ESP 日志 */
@@ -413,14 +395,6 @@ void gk3_rec_set_boot_streak(uint8_t *rec, uint8_t v);
 /* +1，饱和在 255 */
 uint8_t gk3_rec_inc_boot_streak(uint8_t *rec);
 
-/* 停用：旧的一次性意图、set_default 请求与默认系统缓存（不认识的值读成 NONE / UNKNOWN）。只改调用方的缓冲区，不重算 CRC。 */
-gk3_next_kind gk3_rec_next(const uint8_t *rec, uint8_t *slot);
-void gk3_rec_set_next(uint8_t *rec, gk3_next_kind k, uint8_t slot);
-gk3_setdef gk3_rec_set_default_req(const uint8_t *rec);
-void gk3_rec_put_set_default_req(uint8_t *rec, gk3_setdef v);
-gk3_os gk3_rec_default_os(const uint8_t *rec);
-void gk3_rec_put_default_os(uint8_t *rec, gk3_os v);
-bool gk3_rec_clean_poweroff(const uint8_t *rec);
 /* 把停用的字段清零：next_kind、next_slot、set_default、default_os 与 flags bit2（降级期间旧 HAL 写入的请求因此作废）。
  * 其余字节不动；不封签。 */
 void gk3_rec_clear_retired(uint8_t *rec);
@@ -643,55 +617,6 @@ bool gk3_s1_scan_skip(const uint8_t *rec, bool rec_ok, const gk3_s2req *req, con
 long gk3_s1_loadopts(const uint16_t *in, size_t in_chars, const char *s1ver, const char *ver, bool trial,
                      uint16_t why, uint16_t *out, size_t out_chars);
 
-/* ------------------------------------------------------------------ 双系统，只决定、不写盘
- *
- * 停用：只剩第二级尚未删除的双系统代码在用，随它一起删除（core/src/dual.c、test/test_dual.c）。 */
-
-/* LoaderEntryDefault 的值分三类：
- *   ABSENT   不存在 = 默认 Android（合法）
- *   WINDOWS  Windows 条目的 id：systemd-boot 自动生成的 "auto-windows"（boot.c:2147），或安装器自写的 type1 条目
- *            "gk3-windows.conf"（type1 的 id = 文件名、转小写，boot.c:1362、:1540-1541）—— 合法
- *   OTHER    其他一切（Android 条目的精确 id、@saved、live / 救援、通配…）—— 不合法，入口删掉
- * 比较不分大小写（systemd-boot 读入时转小写，boot.c:1645）。value 为 NULL = 不存在。 */
-typedef enum { GK3_DEFVAR_ABSENT = 0, GK3_DEFVAR_WINDOWS, GK3_DEFVAR_OTHER } gk3_defvar;
-gk3_defvar gk3_defvar_classify(const char *value);
-
-typedef enum { GK3_DEFACT_NONE = 0, GK3_DEFACT_DELETE, GK3_DEFACT_SET_WINDOWS } gk3_defact;
-
-typedef struct {
-    gk3_defact action;          /* 入口要对 LoaderEntryDefault 做什么 */
-    bool default_windows;       /* action 成功之后：默认是不是 Windows（= 变量是 Windows id 且 bootmgfw 在） */
-    bool default_windows_before;/* action 失败时保持的值（= 入口进来时的样子） */
-    bool reset;                 /* 删的是不合法的值（记了 DEFAULT_RESET） */
-    gk3_setdef applied;         /* 这次消费掉的 set_default 请求（NONE = 没有） */
-    bool dropped;               /* set_default=windows 但没有 Windows：作废（记了 INTENT_DROPPED） */
-} gk3_def_plan;
-
-/* §4.9.3 判定顺序的 a、b 两步：先把不合法的值删掉，再应用 set_default 请求（请求清零、记事件）。
- * windows_present = ESP 上有 \EFI\Microsoft\Boot\bootmgfw.efi。rec 必须是有效记录；只改 rec 缓冲区（不碰缓存 ——
- * 变量写没写成只有调用方知道，调用方之后用 gk3_rec_put_default_os 记结果）。 */
-void gk3_dual_plan_default(uint8_t *rec, gk3_defvar var, bool windows_present, gk3_def_plan *out);
-
-typedef enum {
-    GK3_DUAL_ANDROID = 0,       /* 照常启动 Android（或执行端） */
-    GK3_DUAL_WINDOWS,           /* 写 OneShot = Windows 条目 → 复位（标记已在 rec 里清掉，调用方先写 rec 再写变量） */
-    GK3_DUAL_SDBOOT_MENU,       /* next=sdboot-menu：清掉后返回 EFI_SUCCESS，systemd-boot 停在不倒计时的菜单上（boot.c:2971-2976） */
-} gk3_dual_kind;
-
-typedef struct {
-    gk3_dual_kind kind;
-    gk3_intent why;             /* kind == WINDOWS：哪个意图（next=windows 优先） */
-    bool preset_oneshot;        /* kind == ANDROID 且默认是 Windows：交接前预置 LoaderEntryOneShot（§4.9.3"预置 OneShot"） */
-    uint8_t dropped;            /* 作废了哪些意图：bit0 next=windows、bit1 clean_poweroff（各记了一条 INTENT_DROPPED） */
-} gk3_dual_boot;
-
-/* §4.9.3 判定顺序的 c、d、e 三步（加上 §4.4.4 的 next=sdboot-menu）。android_pending 由调用方算（BCB 这一版会执行、
- * 选中的槽在扣 tries、上次没开机完成、这次要进执行端、强制槽……）；next=slot:x 在这里也算待办。
- * 消费掉的标记（next=windows / sdboot-menu、clean_poweroff）一律在 rec 里清掉 —— 去 Windows 之前先清（写盘），
- * 最坏多一次复位、不会循环。clean_poweroff 而默认不是 Windows：静默清掉。只改 rec 缓冲区。 */
-void gk3_dual_plan_boot(uint8_t *rec, bool default_windows, bool windows_present, bool android_pending,
-                        gk3_dual_boot *out);
-
 /* ------------------------------------------------------------------ boot.img v0–v2 */
 
 #define GK3_BOOT_MAGIC "ANDROID!"
@@ -728,7 +653,10 @@ typedef struct {
     unsigned slot;              /* 0/1 → androidboot.slot_suffix=_a/_b（必需，E-K3） */
     const char *bootloader;     /* "gk3boot-<ver>"，NULL 不加 */
     const char *event;          /* androidboot.gk3boot.event，NULL 不加 */
-    const char *entry;          /* androidboot.gk3boot.entry（自己条目的文件名），NULL 不加 */
+    const char *s1;             /* androidboot.gk3boot.s1=<第一级的版本>（LoadOptions 的 gk3.s1）：只在经第一级启动时给，NULL 不加 */
+    const char *dir;            /* androidboot.gk3boot.dir=<加载的版本目录>（gk3.ver）：同上 */
+    bool trial;                 /* androidboot.gk3boot.trial=1：这次加载的是试启动版本（gk3.trial=1），false 不加 */
+    const char *s1why;          /* androidboot.gk3boot.s1why=<gk3.s1why>：第一级不是按记录直接加载时给，NULL 不加 */
     const char *mode;           /* androidboot.gk3boot.mode=observe|action（E4/E5 的观察模式要能从 Android 侧认出来），NULL 不加 */
     const char *streak;         /* androidboot.gk3boot.streak=<GK3 连续未完成启动计数>（动作模式），NULL 不加 */
     const char *dispatch;       /* androidboot.gk3boot.dispatch=1：动作模式且 BCB 分派开着（S15：HAL 据此决定 Parts 的
@@ -739,8 +667,8 @@ typedef struct {
                                  * 见到它才切进first_stage_ramdisk/，否则进recovery）。base里的同名键总是去掉 */
 } gk3_android_args;
 
-/* Android 交接用：base 里已有的同名键先删掉（避免重复），再按顺序追加。值里只允许
- * [A-Za-z0-9._+-:,=/]，否则 GK3_EINVAL（不给 cmdline 注入空格或引号的机会）。 */
+/* Android 交接用：base 里已有的同名键先删掉（避免重复；不再传的 androidboot.gk3boot.entry 也删），再按结构体里的
+ * 顺序追加。值里只允许 [A-Za-z0-9._+-:,=/]，否则 GK3_EINVAL（不给 cmdline 注入空格或引号的机会）。 */
 gk3_err gk3_cmdline_android(const char *base, const gk3_android_args *a, char *out, size_t out_len);
 
 typedef struct {

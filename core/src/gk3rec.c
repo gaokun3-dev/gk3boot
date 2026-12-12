@@ -112,36 +112,6 @@ uint8_t gk3_rec_inc_boot_streak(uint8_t *rec)
     return rec[O_STREAK];
 }
 
-gk3_next_kind gk3_rec_next(const uint8_t *rec, uint8_t *slot)
-{
-    uint8_t k = rec[O_NEXT_KIND];
-    if (slot)
-        *slot = rec[O_NEXT_SLOT];
-    if (k > GK3_NEXT_WINDOWS || (k == GK3_NEXT_SLOT && rec[O_NEXT_SLOT] > 1))
-        return GK3_NEXT_NONE;            /* 不认识的意图当没有 */
-    return (gk3_next_kind)k;
-}
-
-void gk3_rec_set_next(uint8_t *rec, gk3_next_kind k, uint8_t slot)
-{
-    rec[O_NEXT_KIND] = (uint8_t)k;
-    rec[O_NEXT_SLOT] = k == GK3_NEXT_SLOT ? slot : 0;
-}
-
-gk3_setdef gk3_rec_set_default_req(const uint8_t *rec)
-{
-    uint8_t v = rec[O_SET_DEFAULT];
-    return v <= GK3_SETDEF_ANDROID ? (gk3_setdef)v : GK3_SETDEF_NONE;   /* 不认识的请求当没有 */
-}
-void gk3_rec_put_set_default_req(uint8_t *rec, gk3_setdef v) { rec[O_SET_DEFAULT] = (uint8_t)v; }
-gk3_os gk3_rec_default_os(const uint8_t *rec)
-{
-    uint8_t v = rec[O_DEFAULT_OS];
-    return v <= GK3_OS_WINDOWS ? (gk3_os)v : GK3_OS_UNKNOWN;
-}
-void gk3_rec_put_default_os(uint8_t *rec, gk3_os v) { rec[O_DEFAULT_OS] = (uint8_t)v; }
-bool gk3_rec_clean_poweroff(const uint8_t *rec) { return gk3_rec_flags(rec) & GK3_REC_F_CLEAN_POWEROFF; }
-
 void gk3_rec_clear_retired(uint8_t *rec)
 {
     rec[O_NEXT_KIND] = 0;

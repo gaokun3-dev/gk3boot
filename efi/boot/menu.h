@@ -11,8 +11,6 @@ typedef enum {
     GK3_PICK_ANDROID,
     GK3_PICK_RECOVERY,
     GK3_PICK_FASTBOOT,
-    GK3_PICK_WINDOWS,
-    GK3_PICK_SDBOOT,           /* 回 systemd-boot 菜单 */
     GK3_PICK_POWEROFF,
     GK3_PICK_COUNT
 } gk3_pick;

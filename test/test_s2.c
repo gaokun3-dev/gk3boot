@@ -1,6 +1,6 @@
 /* 两级加载（core/src/s2.c）：GK3 记录的第二级版本块（字节位置、golden CRC、layout 保留、块后字节不动）、版本串规则与
  * 排序、登记文件解析、第一级的决定（全部分支）、标失败、目录扫描的排除规则、gk3.s1why 与交给第二级的 LoadOptions。
- * golden CRC 用 Python zlib 独立算（同 test_dual.c 的做法）。 */
+ * golden CRC 用 Python zlib 独立算。 */
 #include "t.h"
 
 /* ------------------------------------------------------------------ 测试辅助 */
