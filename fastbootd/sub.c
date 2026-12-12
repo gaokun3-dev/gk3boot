@@ -193,9 +193,10 @@ int fb_sub_clear_oneshot(const char *efivars)
     char err[400];
     int r;
 
-    /* 在关机路径上运行（/init 的 do_poweroff）：uefisecapp 的调用卡住时不能拖住关机，空闲关机本来就是为了无人看管时不
-     * 耗尽电池。5 秒后 SIGALRM 的缺省动作结束本进程，/init 记下 rc=142 后照常关机（同 HAL 关机时的 alarm(5)，
-     * device boot_control/Bli.cpp:310）。卡在内核里不可中断的调用这样救不了，在等待中的能救 */
+    /* 在关机路径上运行（/init 的 do_poweroff），空闲关机本来就是为了无人看管时不耗尽电池。5 秒后 SIGALRM 的缺省动作结束
+     * 本进程，/init 记下 rc=142 后照常关机（同 HAL 关机时的 alarm(5)，device boot_control/Bli.cpp:310）。它只在可中断的
+     * 等待中（例如等 efivarfs 的锁）或返回用户态时生效：uefisecapp 自身路径上的等待都不可中断，它的调用本身卡住时这样
+     * 救不了，/init 会一直等；慢的调用做完之后才被结束时，变量可能已删（/init 因此对 142 不记 not cleared） */
     alarm(5);
     if ((r = fb_efivar_get(efivars, "LoaderEntryOneShot", one, sizeof(one), &one_len, err, sizeof(err))) <= 0) {
         if (r < 0)
