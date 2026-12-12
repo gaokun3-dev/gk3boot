@@ -44,7 +44,8 @@
  * 预置 LoaderEntryOneShot（规格 P6）：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单里
  * "启动 Android"冷复位之前，以及试启动版本发现 boot_x 内容损坏、标失败后冷复位之前（规格 8.7），把它写成外层这次开机
  * 写下的 LoaderEntrySelected，从那里重启仍回到这个条目，不进外层的默认项。
- * 专用条目（带 gk3.action / gk3.initrd）不写：那个 ID 就是专用条目自己。
+ * 专用条目（带 gk3.action / gk3.initrd）不写：那个 ID 就是专用条目自己。预置之后交接失败、在 fail-open 菜单里关机时
+ * （含 300 秒无输入、没有 GOP），关机之前撤销（undo_oneshot）：否则下一次按电源键外层直接启动这个条目，而不是它的默认项。
  *
  * LoadOptions（条目的 options 行，空格分隔；第一级原样转交）：
  *   gk3.observe=0|1   1 = 观察模式；0 或不带 = 动作模式
@@ -113,6 +114,7 @@ static char g_serial[64];              /* SMBIOS的整机序列号（step_serial
 static bool g_fox;                     /* gk3.initrd 给了：这一趟是启动 ESP 上的第三方 recovery（不碰 BCB / tries） */
 static bool g_menu;                    /* 开机时按着电源键再按音量键（或给了 gk3.menupick）：动作模式里在分派之前弹启动菜单 */
 static const char *g_dedicated;        /* 专用条目（"gk3.action" / "gk3.initrd"，条目自己带的）；NULL = 不是。不预置 OneShot */
+static char g_oneshot[96];             /* 这次运行写过的 LoaderEntryOneShot（preset_oneshot）；空 = 没写过。关机之前撤销 */
 
 #define MS() ((unsigned long long)(gk3_us_since(T0) / 1000u))
 #define MSF(us) (unsigned long long)((us) / 1000u), (unsigned long long)((us) / 100u % 10u)
@@ -1070,8 +1072,43 @@ static unsigned menu_items(void)
     return items;
 }
 
+/* 关机之前撤销这次运行预置的 LoaderEntryOneShot（规格 P6、8.6）：预置之后交接失败、在 fail-open 菜单里关机（含 300 秒
+ * 无输入、没有 GOP 时 60 秒后）时它还留着，下一次按电源键外层就直接启动这个条目，而不是它的默认项。仍是这次写下的值
+ * （= LoaderEntrySelected）才删，否则是别人写的，不动；规则同执行端的 --clear-oneshot 与 HAL 的正常关机。删不掉只记
+ * 异常，照常关机。冷复位（"启动 Android"、"其他系统"、试启动标失败后）不撤销：复位后外层读到它就删除，重试与试启动
+ * 标失败后要回到的正是这个条目。 */
+static void undo_oneshot(void)
+{
+    static char cur[96];
+    EFI_STATUS st;
+    if (!g_oneshot[0])
+        return;
+    st = gk3_bli_get(u"LoaderEntryOneShot", cur, sizeof(cur));
+    if (st == EFI_NOT_FOUND) {
+        gk3_logf("oneshot: LoaderEntryOneShot (%s, written in this run) is already gone at power off\n", g_oneshot);
+        return;
+    }
+    if (st == EFI_BUFFER_TOO_SMALL || (!EFI_ERROR(st) && str_cmp(cur, g_oneshot))) {
+        gk3_logf("oneshot: LoaderEntryOneShot kept at power off: it is no longer %s (written in this run)\n",
+                 g_oneshot);
+        return;
+    }
+    if (EFI_ERROR(st)) {
+        anomaly("oneshot: reading LoaderEntryOneShot before power off failed: %s; not deleted, the next power-on may "
+                "start %s instead of the boot manager's default entry", gk3_efi_strerror(st), g_oneshot);
+        return;
+    }
+    st = gk3_bli_set(u"LoaderEntryOneShot", NULL);
+    if (EFI_ERROR(st))
+        anomaly("oneshot: deleting LoaderEntryOneShot=%s before power off failed: %s; the next power-on starts that "
+                "entry instead of the boot manager's default entry", g_oneshot, gk3_efi_strerror(st));
+    else
+        gk3_logf("oneshot: LoaderEntryOneShot=%s (written in this run) deleted before power off\n", g_oneshot);
+}
+
 static void __attribute__((noreturn)) power_off(const char *why)
 {
+    undo_oneshot();
     gk3_logf("gk3boot.result=poweroff (%s) t=%llu ms\n", why, MS());
     gk3_log_close(&g_log);
     gk3_rt->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
@@ -1606,7 +1643,7 @@ static void step_cmdline(void)
  * 不写的情况（只记日志）：专用条目（它的 ID 就是专用条目自己，从执行端重启会再进执行端）；外层的 LoaderFeatures 没有
  * ENTRY_ONESHOT（不会消费它，写了就一直留着）；没有 LoaderEntrySelected，或它不是 ASCII（gk3_bli_get 把非 ASCII 记成
  * '?'，照写就成了另一个 ID）。写不进去只记异常，照常交接 / 复位。观察模式同样写：观察模式走到这里的只有用户在
- * fail-open 菜单里选的项（规格 8.6）。 */
+ * fail-open 菜单里选的项（规格 8.6）。写下的值记在 g_oneshot：交接失败后在 fail-open 菜单里关机时由 undo_oneshot 撤销。 */
 static void preset_oneshot(const char *before)
 {
     static char sel[96];
@@ -1631,6 +1668,7 @@ static void preset_oneshot(const char *before)
                  EFI_ERROR(st) ? gk3_efi_strerror(st) : !sel[0] ? "is empty" : "is not plain ASCII");
         return;
     }
+    gk3_memcpy(g_oneshot, sel, sizeof(g_oneshot));     /* 写之前就记下：SetVariable 生效、读回失败时值也可能已经写进去 */
     st = gk3_bli_set(u"LoaderEntryOneShot", sel);
     if (EFI_ERROR(st))
         anomaly("oneshot: writing LoaderEntryOneShot=%s before %s failed: %s; a reboot from there starts the boot "

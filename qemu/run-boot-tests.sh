@@ -89,6 +89,9 @@
 #                    menupick=android → 预置 OneShot（规格 P6）→ 冷复位 → 第一级加载当前版本（它同样 fail-open 时停下）
 #   failopen-keys    fail-open 菜单画出来（不给 menupick），串口敲"上、回车"选关机 → 由 gk3boot 关机；菜单画出之后的日志
 #                    只进 ESP 日志，不经 ConOut 叠在菜单上（屏幕上 menu: items 之后没有 menu.c 的行）
+#   failopen-handoff BCB=bootonce-bootloader → 预置 OneShot（规格 P6）→ 交给执行端失败（boot_x 的内核以 MZ 开头但不是 PE，
+#                    LoadImage 报 UNSUPPORTED）→ fail-open → 串口按键选关机 → 关机之前撤销这次预置的 OneShot：
+#                    关机之后 LoaderEntryOneShot 不在，下一次开机外层照常启动默认项
 #   failopen-idle    （不在缺省列表）fail-open 不给 menupick → 300 秒没有输入 → 由 gk3boot 关机；菜单之后的日志同上
 #
 # 两级加载（第一级 efi/stage1/stage1.c；fixture.py mkdisk --layout s1|legacy）。第二级用本次构建的 gk3boot.efi（real）或假第二级
@@ -148,7 +151,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           boot-corrupt-switch boot-ioerr boot-corrupt-trial boot-corrupt-trial-default
           rab-normal rab-recovery
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fox menu-fox-absent failopen-menu failopen-trial
-          failopen-keys
+          failopen-keys failopen-handoff
           s1-cur s1-options s1-trial-ok s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
           s1-trial-missing s1-trial-nowrite s1-nowrite-failed s1-failed-adopt s1-norecord-pointer s1-norecord-scan
           s1-record-newer s1-none
@@ -1132,8 +1135,42 @@ EOF
             menu_quiet "$d/serial-1.txt" "$d/log-1.txt" '^menu: no touch AbsolutePointer$' \
                 '^menu: keys released after [0-9]+ ms$' '^menu: picked poweroff$' || r=1
             t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            t "这次运行没有预置 OneShot，关机时也不碰它（ESP 日志里没有 oneshot: 行）" sh -c "! grep -q '^oneshot: ' '$d/log-1.txt'" || r=1
             vis "$d" LoaderEntryOneShot "(absent)" || r=1
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    failopen-handoff)
+        say "failopen-handoff：BCB=bootonce-bootloader → 预置 OneShot → 交给执行端失败（内核以 MZ 开头但不是 PE）→ fail-open"
+        say "  → 串口按键选关机 → 关机之前撤销这次预置的 OneShot（规格 P6、8.6）"
+        { printf 'MZ'; head -c 65536 /dev/zero; } > "$P/notpe.bin"
+        $FX mkbootimg --kernel "$P/notpe.bin" --ramdisk "$P/initramfs.cpio.gz" --dtb "$P/dtb-a.dtb" --cmdline "$CL_A" \
+            --name notpe --out "$P/notpe.img" >/dev/null && \
+        s1fresh "$d" "gk3.dispatch=1" --boot-a "$P/notpe.img" --boot-b "$P/notpe.img" \
+            --misc "$P/misc-bcb-bootloader-migrated.bin" --fastboot-img "$P/initramfs-exe.cpio.gz" && {
+            r=0
+            # 按键菜单不弹（QEMU 里没有 PMIC，也不给 menupick）：第一个菜单就是 fail-open 菜单。敲键的时机同 failopen-keys
+            Q=(--inject-on "menu: items " --inject $'\e[A\r' --inject-delay 5 --timeout 120)
+            s1_run "$s" "$d" 1 || r=1
+            t "ESP 日志：预置 OneShot → 交接失败 → fail-open → 选关机 → 撤销 OneShot → 关机，依次出现" \
+                python3 - "$d/log-1.txt" <<'EOF'
+import sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+def at(p):
+    return next(i for i, x in enumerate(L) if x.startswith(p))
+a = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf (LoaderEntrySelected) written before the executor (read back OK)")
+b = at("!! FAIL-OPEN at handoff: executor LoadImage: ")
+c = L.index("fail-open: picked poweroff")
+e = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf (written in this run) deleted before power off")
+f = at("gk3boot.result=poweroff (fail-open: power off) ")
+assert a < b < c < e < f, (a, b, c, e, f)
+EOF
+            [ $? = 0 ] || r=1
+            t "QEMU 是 gk3boot 关的机（不是超时）" grep -q '^# qemu exit=0 ' "$d/serial-1.txt" || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            # 进执行端之前清掉 BCB、记下分派（why=bootloader，第 1 次），之后交接失败；不扣 tries、不计 boot_streak
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcb-cleared --rec-streak 0 \
+                --rec-flags 1 --rec-events 0 --rec-dispatch 1:1 || r=1
             [ $r = 0 ]; } ;;
     s1-cur)
         say "s1-cur：记录有当前版本 → 第一级加载它（指针文件指着 0.3.9 也不用）→ 动作模式启动 Android；版本块不变"

@@ -366,7 +366,7 @@ id=<16位小写十六进制，不为全0>
 | 刷机模式 / Fastboot | 本版本目录有`fastboot.img`，且至少一个槽的`boot_x`可用 | `why=fastboot`进执行端 |
 | 第三方 Recovery / Third-party recovery | `EFI/gk3recovery/ramdisk.img`存在，且选中槽的`boot_x`可用 | 等同`gk3.initrd=EFI/gk3recovery/ramdisk.img`（§5.8） |
 | 其他系统 / Other systems | 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`） | 写`LoaderConfigTimeoutOneShot=menu-force`（`NV|BS|RT`，UCS-2加结尾NUL，写后读回）后冷复位，外层显示菜单、不倒计时；写不进去时留在菜单里，上方显示"无法设置启动管理器变量" |
-| 关机 / Power off | 总是 | `ResetSystem(EfiResetShutdown)` |
+| 关机 / Power off | 总是 | 这次运行预置过`LoaderEntryOneShot`且它仍是写下的值时先删除（§5.7），然后`ResetSystem(EfiResetShutdown)` |
 
 **输入**：画出菜单后关闭看门狗；等三个键全部松开（最多10秒），清空ConIn，读一次触摸状态作为基准，然后才接受音量键、电源键、回车、空格与触摸。连续300秒没有输入时清屏并关机（不是冷复位）。没有GOP时按键调出的菜单直接启动Android。菜单上的中文必须写在`efi/boot/menu.c`的字符串里：`mkfont.py`只从这个文件挑选字形。
 
@@ -387,7 +387,13 @@ id=<16位小写十六进制，不为全0>
 
 不写的情况（只记日志）：外层的`LoaderFeatures`没有bit3（`ENTRY_ONESHOT`）；没有`LoaderEntrySelected`或它不是ASCII；条目是专用条目（带`gk3.action`或`gk3.initrd`）：它的ID就是专用条目自己，从执行端重启会再次进入执行端。写不进去时记异常日志，照常交接。正常启动Android时不预置：Android里的重启由HAL在开机时预置。
 
-关机时撤销：在执行端里关机（主菜单的Power off、Fastboot的`shutdown`（`powerdown`）命令、空闲关机）之前，`/init`调用`gk3-fastbootd --clear-oneshot`，`LoaderEntryOneShot`与`LoaderEntrySelected`的数据逐字节相同时删除它，否则不动（规则同HAL的正常关机）。不撤销的话，下一次按电源键外层直接启动这个条目，而不是它的默认项。已知限制：AOSP recovery与第三方Recovery里关机时无法撤销（它们不经我们的代码），下一次开机进入预置的条目。
+关机时撤销：不撤销的话，下一次按电源键外层直接启动这个条目，而不是它的默认项。规则同HAL的正常关机：`LoaderEntryOneShot`仍等于`LoaderEntrySelected`时删除它，否则不动。
+
+- 在执行端里关机（主菜单的Power off、Fastboot的`shutdown`（`powerdown`）命令、空闲关机）之前，`/init`调用`gk3-fastbootd --clear-oneshot`，两者的数据逐字节相同时删除。
+- 第二级预置之后交接失败、在fail-open菜单里关机（选择关机、300秒无输入、没有GOP时60秒后）之前，第二级自己删除这次写下的值；它已被改写时不动，删除失败时记异常日志，照常关机。
+- 冷复位之前不撤销（fail-open菜单的"启动 Android"与"其他系统"、试启动版本标失败后）：复位后外层读到它就删除，重试与试启动标失败后要回到的正是这个条目。
+
+已知限制：AOSP recovery与第三方Recovery里关机时无法撤销（它们不经我们的代码），下一次开机进入预置的条目。
 
 ### 5.8 第三方Recovery
 
@@ -500,7 +506,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的只读探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省48个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
+# 第一级与第二级：QEMU端到端（缺省49个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
 bash scripts/test-boot.sh
 
 # gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各309项）
