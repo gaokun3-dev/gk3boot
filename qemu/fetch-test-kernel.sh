@@ -18,10 +18,13 @@ if [ -n "${GK3_DEBIAN_MIRROR:-}" ]; then
     sed -i "s|http://deb.debian.org/debian|$GK3_DEBIAN_MIRROR|g" /etc/apt/sources.list.d/debian.sources
 fi
 apt-get update -qq >/dev/null
-pkg=$(apt-cache depends linux-image-arm64 | sed -n 's/^ *Depends: \(linux-image-[0-9][^ ]*\)$/\1/p' | head -n 1)
+# 包名带上 :arm64：x86 的交叉构建镜像里 arm64 是外来架构，不带就查成 amd64 的包，依赖也会印成"<包>:arm64"（去掉
+# 后缀再用）；arm64 原生镜像里写 :arm64 同样有效
+pkg=$(apt-cache depends linux-image-arm64:arm64 | sed -n 's/^ *Depends: \(linux-image-[0-9][^ ]*\)$/\1/p' | head -n 1)
+pkg=${pkg%%:*}
 [ -n "$pkg" ] || { echo "✗ 解析不出 linux-image-arm64 依赖的内核包" >&2; exit 1; }
 tmp=$(mktemp -d)
-(cd "$tmp" && apt-get download -q "${pkg}-unsigned" >/dev/null)
+(cd "$tmp" && apt-get download -q "${pkg}-unsigned:arm64" >/dev/null)
 deb=$(ls "$tmp"/*.deb)
 dpkg-deb -x "$deb" "$tmp/x"
 cp "$tmp"/x/boot/vmlinuz-* "$C/vmlinuz.new"
