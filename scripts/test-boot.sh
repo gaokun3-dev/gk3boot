@@ -11,6 +11,8 @@
 #   GK3_DEBIAN_MIRROR=http://mirrors.ustc.edu.cn/debian bash scripts/test-boot.sh   换源
 #   GK3_LEGACY_EFI=/path/gk3boot.efi bash scripts/test-boot.sh
 #       legacy-* 场景用的 v0.3.0 发布版 gk3boot.efi（不给就由 qemu/fetch-legacy-efi.sh 从 release 取，缓存在 build/cache/legacy/）
+#   GK3_VISOR_EFI=/path/visor_aa64.efi bash scripts/test-boot.sh
+#       外层换成 Visor 的 visor-* 场景（Visor fork 的 release 资产 visor_aa64.efi；不给就不跑这几个场景）
 #
 # 要 docker（本机是 colima：`colima start`；用完 `colima stop`）。全程离线于设备：不碰 adb、不碰构建机。
 # 产物：build/efi/gk3boot.efi（上机用的就是这一份）；串口与日志在 build/qemu-boot/。
@@ -41,6 +43,12 @@ if [ -n "${GK3_LEGACY_EFI:-}" ]; then
     MNT+=(-v "$GK3_LEGACY_EFI:/legacy/gk3boot.efi:ro" -e GK3_LEGACY_EFI=/legacy/gk3boot.efi)
 else
     bash "$ROOT/qemu/fetch-legacy-efi.sh" "$ROOT/build/cache/legacy" || echo "⚠️ 取不到 v0.3.0 的 gk3boot.efi（legacy-* 场景会失败；离线时给 GK3_LEGACY_EFI=…）"
+fi
+# 外层 Visor（visor-* 场景）：给了才跑
+if [ -n "${GK3_VISOR_EFI:-}" ]; then
+    [ -f "$GK3_VISOR_EFI" ] || { echo "✗ $GK3_VISOR_EFI 不存在" >&2; exit 2; }
+    MNT+=(-v "$GK3_VISOR_EFI:/visor/visor_aa64.efi:ro" -e VISOR_EFI=/visor/visor_aa64.efi)
+    echo "▶ visor-* 场景用 $GK3_VISOR_EFI"
 fi
 if [ -n "${GK3_TEST_KERNEL:-}" ]; then
     [ -f "$GK3_TEST_KERNEL" ] || { echo "✗ $GK3_TEST_KERNEL 不存在" >&2; exit 2; }

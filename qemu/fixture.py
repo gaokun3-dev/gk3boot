@@ -6,10 +6,12 @@
   fixture.py mkdisk   --out DIR [--bootimg 完整 boot.img] [--variant normal|broken|espfull]
                       [--boot-a IMG] [--boot-b IMG] [--misc FILE] [--corrupt-a] [--corrupt-b]
                       [--layout s1|legacy ...]（两级加载的布局，见 esp_s1 / esp_legacy；不给 = gk3probe 的盘）
-                      [--windows]（s1：ESP 上放假的 Windows 启动管理器，见 esp_s1）
+                      [--visor EFI --visor-conf a|b] [--windows] [--android-options OPTS]（s1：外层换成 Visor、
+                      假的 Windows 启动管理器、gk3-android.conf 带测试用的 options，见 esp_s1）
   fixture.py snapshot DISK MANIFEST OUT.json
   fixture.py diff     BEFORE.json AFTER.json [--allow-misc] [--new-logs-out FILE]
-                      只允许 ESP 上多出 \\EFI\\gk3boot\\{probe\\log-*,log\\boot-*}.txt 与条目计数改名；
+                      只允许 ESP 上多出 \\EFI\\gk3boot\\{probe\\log-*,log\\boot-*}.txt 与条目计数改名；外层是 Visor 的盘
+                      （有 \\EFI\\visor\\boot.conf）另允许 Visor 自己的日志 \\EFI\\visor\\boot.log 新建或改变；
                       --allow-misc：misc 区域的变化交给 check_misc.py 逐字节判（gk3boot 动作模式会写它）
   fixture.py vars     IN.fd OUT.fd [--oneshot NAME] [--set NAME=VALUE ...] [--del NAME ...]
                       往 AAVMF 变量库里写 systemd-boot 厂商 GUID 下的字符串变量（与 boot-oneshot.sh 同一格式）；
@@ -258,15 +260,31 @@ def sd_files(put, loader_conf):
     put("loader/loader.conf", loader_conf.encode())
 
 
+# Visor 的 boot.conf（规格 3.1）：(a) ESP 上还有其他系统（显示菜单、倒计时 5 秒），(b) 只有 Android（不显示菜单）。各 119 字节
+VISOR_CONF_HEAD = "# gaokun3: written once by the installer; Android does not change this file.\nselfheal=0\n"
+VISOR_CONF = {"a": VISOR_CONF_HEAD + "autoboot=0\ndefault=gk3-android\n",
+              "b": VISOR_CONF_HEAD + "autoboot=1\ndefault=gk3-android\n"}
+assert all(len(t) == 119 for t in VISOR_CONF.values())
+
+
 def esp_s1(put, a):
     """s1 布局（新装或迁移完成后的 ESP）：外层 systemd-boot + loader.conf timeout 0（没有 default 行：默认项是排在最前的
     条目）、第一级 EFI/gk3boot/gk3boot.efi、--s2-dir 给出的版本目录、指针文件 current（--current）、登记文件（--trial）、
     单一条目 gk3-android.conf。--s1-options：另写一个测试条目 gk3-s1test.conf（sort-key 0gk2，排在 gk3-android.conf
     之前，所以是默认项），efi 同样指向第一级，带这些 options；再给 --s1-oneshot 时它排在最后（sort-key zzgk3s1test），
     只经 LoaderEntryOneShot 进入，默认项仍是 gk3-android.conf。--fastboot-img：执行端放进每个 real 版本目录。
-    --windows：EFI/Microsoft/Boot/bootmgfw.efi 放假的 Windows 启动管理器（gk3-fake-windows.efi，打印启动它的条目 ID
-    后关机），外层把它自动发现为一个条目（systemd-boot 的 auto-windows）。"""
-    sd_files(put, "timeout 0\nconsole-mode keep\neditor no\n")
+    --visor：外层换成 Visor（EFI/BOOT/BOOTAA64.EFI，boot.conf 按 --visor-conf 取规格 3.1 的 (a) 或 (b)，新装的盘上
+    没有 systemd-boot 与 loader.conf）；Visor 按标题把条目分组，所以不写测试条目，要给第二级的选项用
+    --android-options 写进 gk3-android.conf（条目 ID 仍是 gk3-android）。--windows：EFI/Microsoft/Boot/bootmgfw.efi
+    放假的 Windows 启动管理器（gk3-fake-windows.efi，打印启动它的条目 ID 后关机），外层把它自动发现为一个条目
+    （systemd-boot 的 auto-windows、Visor 的 windows-boot-manager）。"""
+    if a.visor:
+        if a.s1_options is not None:
+            die("--visor 与 --s1-options 不能同时给（Visor 按标题分组、默认项是 gk3-android，测试条目进不去）；用 --android-options")
+        put("EFI/BOOT/BOOTAA64.EFI", open(a.visor, "rb").read())
+        put("EFI/visor/boot.conf", VISOR_CONF[a.visor_conf].encode())
+    else:
+        sd_files(put, "timeout 0\nconsole-mode keep\neditor no\n")
     if a.windows:
         put("EFI/Microsoft/Boot/bootmgfw.efi", open(os.path.join(EFI_BUILD, "gk3-fake-windows.efi"), "rb").read())
     put("EFI/gk3boot/gk3boot.efi", open(os.path.join(EFI_BUILD, "gk3boot-stage1.efi"), "rb").read())
@@ -279,8 +297,9 @@ def esp_s1(put, a):
         put("EFI/gk3boot/current", (a.current + "\n").encode())
     if a.trial:
         put("EFI/gk3boot/trial", trial_text(a.trial))
-    put("loader/entries/gk3-android.conf", GK3_ANDROID_CONF)
-    entry, opts, default = "gk3-android.conf", "", "gk3-android.conf"
+    put("loader/entries/gk3-android.conf",
+        GK3_ANDROID_CONF + ("options    %s\n" % a.android_options).encode() if a.android_options else GK3_ANDROID_CONF)
+    entry, opts, default = "gk3-android.conf", a.android_options or "", "gk3-android.conf"
     if a.s1_options is not None:
         put("loader/entries/gk3-s1test.conf", (
             "title      Android (test options)\n"
@@ -291,7 +310,8 @@ def esp_s1(put, a):
         if not a.s1_oneshot:
             default = entry
     return dict(layout="s1", oneshot="gk3-s1test.conf" if a.s1_oneshot else None, gk3boot_entry=entry,
-                gk3boot_options=opts, default_entry=default, loader_default=None)
+                gk3boot_options=opts, default_entry=default, loader_default=None,
+                outer="visor" if a.visor else "systemd-boot")
 
 
 def old_entry_text(slot, ver):
@@ -611,18 +631,21 @@ def cmd_diff(a):
     changed = sorted(k for k in set(b["esp"]) & set(c["esp"]) if b["esp"][k] != c["esp"][k])
     logs = [x for x in added if (x.startswith("EFI/gk3boot/probe/log-") or x.startswith("EFI/gk3boot/log/boot-"))
             and x.endswith(".txt")]
+    # 外层是 Visor 时它每次开机都改写自己的日志（规格 1.1）
+    outer_log = ["EFI/visor/boot.log"] if "EFI/visor/boot.conf" in b["esp"] else []
     # systemd-boot 自己做的计数改名：loader/entries/gk3probe+N[-M].conf → 另一个计数（内容不变）
     counted = ("loader/entries/gk3probe+", "loader/entries/gk3boot-e4+", "loader/entries/gk3boot-android-")
     ren_from = [x for x in removed if x.startswith(counted)]
     ren_to = [x for x in added if x.startswith(counted)]
     for x in added:
-        if x not in logs and x not in ren_to:
+        if x not in logs and x not in ren_to and x not in outer_log:
             bad.append("ESP 上多了 %s" % x)
     for x in removed:
         if x not in ren_from:
             bad.append("ESP 上少了 %s" % x)
     for x in changed:
-        bad.append("ESP 上 %s 的内容变了" % x)
+        if x not in outer_log:
+            bad.append("ESP 上 %s 的内容变了" % x)
     if len(ren_from) != len(ren_to) or any(b["esp"][f] != c["esp"][t] for f, t in zip(ren_from, ren_to)):
         bad.append("条目改名前后内容不同或数量不对：%s → %s" % (ren_from, ren_to))
     if a.new_logs_out:
@@ -1025,7 +1048,11 @@ def main():
     p.add_argument("--trial", help="s1：登记文件 EFI/gk3boot/trial，V,SLOT,TRIES,ID")
     p.add_argument("--s1-options", help="s1：另写测试条目 gk3-s1test.conf（默认项）带这些 options")
     p.add_argument("--s1-oneshot", action="store_true", help="s1：测试条目排在最后，只经 LoaderEntryOneShot 进入")
+    p.add_argument("--visor", help="s1：外层换成这个 Visor（visor_aa64.efi），不放 systemd-boot")
+    p.add_argument("--visor-conf", default="b", choices=["a", "b"],
+                   help="s1：Visor 的 boot.conf，规格 3.1 的 (a) 有其他系统 / (b) 只有 Android")
     p.add_argument("--windows", action="store_true", help="s1：EFI/Microsoft/Boot/bootmgfw.efi 放假的 Windows 启动管理器")
+    p.add_argument("--android-options", help="s1：gk3-android.conf 带这些 options（只给测试；条目 ID 不变）")
     p.add_argument("--legacy-efi", help="v0.3.0 发布版的 gk3boot.efi（legacy 布局、--s2-dir …=legacy）")
     p.add_argument("--migrate", help="legacy：照 postinstall 迁移，V1=real|print|return|reset|<文件>")
     p.add_argument("--migrate-slot", default="a", choices=["a", "b"], help="legacy：迁移的目标槽")

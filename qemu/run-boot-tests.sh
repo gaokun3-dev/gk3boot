@@ -4,7 +4,8 @@
 #   bash qemu/run-boot-tests.sh [real linux-a … action-normal action-tries …]   默认全跑（没有真 boot.img 时跳过 real）
 #
 # 环境：BOOT_VERSION（gk3boot 版本串）、BOOTIMG（真 gaokun3 boot.img，可无）、GK3_TEST_KERNEL（通用 arm64 vmlinuz，可无 →
-#       qemu/fetch-test-kernel.sh 从 Debian 取一份进 build/cache/）、GK3_LEGACY_EFI（v0.3.0 发布版的 gk3boot.efi）
+#       qemu/fetch-test-kernel.sh 从 Debian 取一份进 build/cache/）、GK3_LEGACY_EFI（v0.3.0 发布版的 gk3boot.efi）、
+#       VISOR_EFI（Visor 的 visor_aa64.efi，可无；给了才跑 visor-*）
 #
 # 测试盘的 ESP 是 s1 布局（fixture.py mkdisk --layout s1，规格 12.1）：外层 systemd-boot（loader.conf timeout 0）→ 条目 →
 # 第一级 \EFI\gk3boot\gk3boot.efi → 版本目录 \EFI\gk3boot\$BOOT_VERSION\ 里本次构建的第二级。GK3 记录里的版本块
@@ -118,6 +119,17 @@
 #                           0.3.0）加载真实的 0.3.0（它的日志是 mode: action dispatch=on，来自保留的 options）；失败的版本
 #                           一直留在记录里；第 4 次之后删掉登记文件（冒充新 HAL 的收尾）
 #   legacy-trial-reset-scan 同上但没有指针文件：第 4–6 次目录扫描跳过失败的版本、加载 0.3.0
+# visor-*（给了 VISOR_EFI 才跑）：外层换成 Visor（fixture.py mkdisk --visor，boot.conf 按规格 3.1），第一级、第二级照旧。
+# Visor 的图形菜单不往串口打字，菜单出没出来看它写在 ESP 上的 \EFI\visor\boot.log（qemu/check_visor.py）：
+#   visor-boot        boot.conf (b)（只有 Android，autoboot=1）→ gk3-android → 第一级 → 第二级 → Android，不出菜单；
+#                     #2 版本目录里换成打印 LoaderEntrySelected 的假程序：Visor 给的条目 ID 是 gk3-android
+#   visor-oneshot     boot.conf (a)（有 Windows，autoboot=0）、默认项设成 Windows，HAL 预置了 OneShot=gk3-android → 不出菜单
+#                     启动 Android；试启动版本遇到 boot_a 内容损坏 → 预置 OneShot、复位 → 仍不出菜单启动 gk3-android →
+#                     当前版本标 _a 不可启动、启动 _b；Windows 一次也没启动
+#   visor-menu-force  boot.conf (a)，没有任何版本目录 → 第一级写 LoaderConfigTimeoutOneShot=menu-force → 复位 →
+#                     Visor 显示菜单、不倒计时，什么都不启动
+#   visor-other       boot.conf (b)，gk3-android.conf 带 gk3.menupick=other → 第二级写 menu-force → 复位 → Visor 显示菜单
+#                     （autoboot=1 也一样）
 set -uo pipefail
 cd "$(dirname "$0")/.."
 O=build/qemu-boot
@@ -141,6 +153,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           s1-trial-missing s1-trial-nowrite s1-nowrite-failed s1-failed-adopt s1-norecord-pointer s1-norecord-scan
           s1-record-newer s1-none
           legacy-migrate legacy-trial-reset legacy-trial-reset-scan)
+    [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ] && SCEN+=(visor-boot visor-oneshot visor-menu-force visor-other)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
     [ -n "${BOOTIMG:-}" ] && [ -f "$BOOTIMG" ] && SCEN=(real "${SCEN[@]}")
@@ -206,6 +219,11 @@ if [ -s "$LEGACY" ] && [ "$(sha256sum "$LEGACY" | cut -d' ' -f1)" = "$LEGACY_SHA
     echo "  旧版第二级：gk3boot 0.3.0 sha256=${LEGACY_SHA:0:16}…"
 else
     echo "  旧版第二级：没有（legacy-* 场景会失败；宿主上跑 qemu/fetch-legacy-efi.sh，或给 GK3_LEGACY_EFI）"
+fi
+if [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ]; then
+    echo "  外层 Visor：$(LC_ALL=C grep -aoE '[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.+-]+' "$VISOR_EFI" | head -1) sha256=$(sha256sum "$VISOR_EFI" | cut -c1-16)…"
+else
+    echo "  外层 Visor：没有（visor-* 场景不跑；给 VISOR_EFI）"
 fi
 
 # ---------------------------------------------------------------- 一次运行
@@ -478,6 +496,23 @@ for pat in sys.argv[3:]:
 sys.exit(1 if bad else 0)
 EOF
 }
+
+# visor-*：外层是 Visor（VISOR_EFI = visor_aa64.efi）
+visor_ok() {
+    [ -n "${VISOR_EFI:-}" ] && [ -s "$VISOR_EFI" ] && return 0
+    echo "✗ 没有 VISOR_EFI（Visor 的 visor_aa64.efi）"
+    return 1
+}
+# vfresh 目录 a|b [mkdisk 参数…]：同 s1fresh（版本目录 $V 是本次构建的第二级，current 与记录的 cur_ver 都是 $V），
+# 外层换成 Visor，boot.conf 取规格 3.1 的 (a) 或 (b)；gk3-android.conf 不带 options（要带用 --android-options）
+vfresh() {
+    local d=$1 c=$2
+    shift 2
+    fresh "$d" --layout s1 --visor "$VISOR_EFI" --visor-conf "$c" --s2-dir "$V=real" --current "$V" "$@" && \
+        $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur "$V" >/dev/null
+}
+# Visor 写在 ESP 上的日志（保留最近 3 次开机）→ 目录/visor-<序号>.log
+vlog() { $FX esp-get "$1/disk.img" "$1/manifest.json" EFI/visor/boot.log "$1/visor-$2.log"; }
 
 OBS="gk3.observe=1"
 for s in "${SCEN[@]}"; do
@@ -1425,6 +1460,100 @@ EOF
                 python3 qemu/check_misc.py "$d/misc-before-$k.bin" "$d/misc-after-$k.bin" --rec-streak 1 --rec-flags 1 \
                     --s2-unchanged --s2 state=failed --s2 trial=0.4.1 || r=1
             done
+            [ $r = 0 ]; } ;;
+    visor-boot)
+        say "visor-boot：外层 Visor，boot.conf (b)（只有 Android）→ 不出菜单 → gk3-android → 第一级 → 第二级 → Android；"
+        say "  #2 版本目录里换成打印 LoaderEntrySelected 的假程序 → 条目 ID 是 gk3-android"
+        # last_slot 事先就是 a：第二级照样写它，版本块应逐字节不变（同 s1-cur）
+        visor_ok && vfresh "$d" b --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-last a >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode action --streak 1 \
+                --load-options "$(s1opts "" "$V" 0)" --log-has '^dispatch: action=migrate ' \
+                --bootimg "$P/linux-a.img" --slot a --event none \
+                --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 1 --rec-flags 1 \
+                --rec-events 1 --rec-event migrated:-:1 --s2-unchanged --s2 cur="$V" --s2 state=none --s2 last=1 || r=1
+            vlog "$d" 1 && python3 qemu/check_visor.py "$d/visor-1.log" 1 '1+^config: default=gk3-android is entry 0$' \
+                '1+^main: autoboot - skipping menu, booting directly$' '1-^main: entering menu loop' \
+                '1+^boot: is_pe=1 size=[0-9]+ kernel=\\EFI\\gk3boot\\gk3boot\.efi$' || r=1
+            # #2：gk3-fake-android.efi 打印 LoaderEntrySelected 与收到的 LoadOptions 后关机
+            $FX esp-put "$d/disk.img" "$d/manifest.json" "EFI/gk3boot/$V/gk3boot.efi" --file build/efi/gk3-fake-android.efi \
+                >/dev/null || r=1
+            Q=()
+            s1_run "$s" "$d" 2 || r=1
+            t "#2 Visor 写的 LoaderEntrySelected 是 gk3-android；第一级交来的 LoadOptions 同 #1" \
+                grep -qF "GK3-FAKE-ANDROID booted entry=\"gk3-android\" load_options=\"$(s1opts "" "$V" 0)\"" "$d/serial-2.txt" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-2.bin" "$d/misc-after-2.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    visor-oneshot)
+        say "visor-oneshot：外层 Visor，boot.conf (a)（有 Windows，autoboot=0），默认项设成 Windows，HAL 预置了 OneShot=gk3-android"
+        say "  → 不出菜单启动 Android；试启动版本 0.4.1 遇到 boot_a 内容损坏 → 标失败、预置 OneShot、复位 → 仍不出菜单"
+        say "  启动 gk3-android → 当前版本标 _a 不可启动、启动 _b"
+        visor_ok && vfresh "$d" a --windows --s2-dir 0.4.1=real --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --misc "$P/misc-both-ok.bin" --corrupt-a && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-trial 0.4.1 --s2-state pending --s2-left 3 --s2-slot a \
+                --s2-req-id 8888888888888888 >/dev/null && \
+            $FX vars "$d/vars.fd" "$d/vars.fd.new" --set LoaderEntryDefault=windows-boot-manager --oneshot gk3-android \
+                >/dev/null && mv "$d/vars.fd.new" "$d/vars.fd" && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            ct_check "$s" "$d" gk3-android || r=1
+            t "Windows 一次也没启动" sh -c "! grep -q 'GK3-FAKE-WINDOWS' '$d/serial-1.txt'" || r=1
+            vlog "$d" 1 && python3 qemu/check_visor.py "$d/visor-1.log" 2 \
+                '1+^loader: LoaderEntryDefault preselected an entry$' \
+                '1+^loader: LoaderEntryOneShot selected an entry for this boot$' \
+                '1+^main: autoboot - skipping menu, booting directly$' '1-^main: entering menu loop' \
+                '2+^loader: LoaderEntryOneShot selected an entry for this boot$' \
+                '2+^main: autoboot - skipping menu, booting directly$' '2-^main: entering menu loop' || r=1
+            vis "$d" LoaderEntryDefault windows-boot-manager || r=1
+            [ $r = 0 ]; } ;;
+    visor-menu-force)
+        say "visor-menu-force：外层 Visor，boot.conf (a)；没有任何版本目录 → 第一级写 LoaderConfigTimeoutOneShot=menu-force →"
+        say "  复位 → Visor 显示菜单、不倒计时，什么都不启动"
+        visor_ok && fresh "$d" --layout s1 --visor "$VISOR_EFI" --visor-conf a --windows \
+            --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
+            r=0
+            # 第一次开机 Visor 按 (a) 倒计时 5 秒后启动 gk3-android；第一级 10 秒后复位；复位后 Visor 的菜单不往串口打字、
+            # 也不会自己结束：看到第一级那一行之后再等 30 秒
+            Q=(--stop-on "Restarting into the boot menu in 10 s" --stop-delay 30)
+            s1_run "$s" "$d" 1 || r=1
+            t "第一级说了没有可用的第二级、写了变量、10 秒后复位" sh -c "
+                grep -qF 'gk3boot: no usable boot program under \EFI\gk3boot\' '$d/serial-1.txt' &&
+                grep -q '^Restarting into the boot menu in 10 s' '$d/serial-1.txt'" || r=1
+            t "第一级只跑了一次（复位后 Visor 没有再启动它）" \
+                test "$(grep -c 'gk3boot: no usable boot program' "$d/serial-1.txt")" = 1 || r=1
+            t "复位后 Visor 又启动了一次" test "$(grep -c 'Visor loading' "$d/serial-1.txt")" = 2 || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE' '$d/serial-1.txt'" || r=1
+            vlog "$d" 1 && python3 qemu/check_visor.py "$d/visor-1.log" 2 \
+                '1+^main: entering menu loop$' '1+^main: menu closed$' \
+                '2+^loader: LoaderConfigTimeoutOneShot applied - showing the menu$' '2+^main: entering menu loop$' \
+                '2-^main: menu closed' '2-^main: booting entry' || r=1
+            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # Visor 读到就删
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    visor-other)
+        say "visor-other：外层 Visor，boot.conf (b)（autoboot=1），gk3-android.conf 带 gk3.menupick=other → 第二级写"
+        say "  LoaderConfigTimeoutOneShot=menu-force → 复位 → Visor 显示菜单、不倒计时"
+        visor_ok && vfresh "$d" b --android-options "gk3.menupick=other" \
+            --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
+            r=0
+            # 第二级在动作模式下不往串口打字，Visor 的菜单也不打：Visor 第二次启动后再等 15 秒
+            Q=(--stop-on "Visor: log ready" --stop-count 2 --stop-delay 15)
+            s1_run "$s" "$d" 1 || r=1
+            t "复位了一次（Visor 启动两次）" test "$(grep -c 'Visor loading' "$d/serial-1.txt")" = 2 || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            t "没有新的 ESP 日志（用户选的项，不是异常）" test ! -s "$d/newlogs-1.txt" || r=1
+            vlog "$d" 1 && python3 qemu/check_visor.py "$d/visor-1.log" 2 \
+                '1+^main: autoboot - skipping menu, booting directly$' \
+                '2+^loader: LoaderConfigTimeoutOneShot applied - showing the menu$' '2+^main: entering menu loop$' \
+                '2-^main: menu closed' '2-^main: booting entry' || r=1
+            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     *) echo "✗ 不认识的场景 $s"; false ;;
     esac

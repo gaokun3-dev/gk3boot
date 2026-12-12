@@ -497,7 +497,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的只读探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省48个场景；GK3_BOOTIMG给出实机镜像时另有real）
+# 第一级与第二级：QEMU端到端（缺省48个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
 bash scripts/test-boot.sh
 
 # gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各278项）
@@ -510,9 +510,10 @@ bash scripts/test-initramfs.sh
 bash scripts/test-executor.sh all
 ```
 
-- QEMU场景的测试盘由`qemu/fixture.py`生成。`--layout s1`为新布局：外层systemd-boot（`timeout 0`）、第一级、版本目录、指针文件、`gk3-android.conf`，场景给出第二级选项时另有排在最前的测试条目`gk3-s1test.conf`；`--layout legacy`为0.3.0的旧布局，用v0.3.0发布版的`gk3boot.efi`（`qemu/fetch-legacy-efi.sh`按sha256从release取得）。场景列表与各自的判据见`qemu/run-boot-tests.sh`的开头，分为观察模式、动作模式与BCB分派、`boot_x`损坏、recovery放在boot里、启动菜单与fail-open、两级加载（`s1-*`）、从0.3.0迁移（`legacy-*`）、执行端（`exec-*`）几组。
+- QEMU场景的测试盘由`qemu/fixture.py`生成。`--layout s1`为新布局：外层systemd-boot（`timeout 0`）、第一级、版本目录、指针文件、`gk3-android.conf`，场景给出第二级选项时另有排在最前的测试条目`gk3-s1test.conf`；`--layout legacy`为0.3.0的旧布局，用v0.3.0发布版的`gk3boot.efi`（`qemu/fetch-legacy-efi.sh`按sha256从release取得）。场景列表与各自的判据见`qemu/run-boot-tests.sh`的开头，分为观察模式、动作模式与BCB分派、`boot_x`损坏、recovery放在boot里、启动菜单与fail-open、两级加载（`s1-*`）、从0.3.0迁移（`legacy-*`）、执行端（`exec-*`）、外层换成Visor（`visor-*`）几组。
 - 需要启动Linux的场景在`boot_x`里放Debian的通用arm64内核（`qemu/fetch-test-kernel.sh`，或用`GK3_TEST_KERNEL`给出）与测试initramfs，它的`/init`打印cmdline、dtb与initrd的标记后关机，判定脚本据此核对交接的结果。
 - QEMU里没有PMIC，启动菜单只能用`gk3.menupick`进入；按键判定由主机单测覆盖。fail-open菜单不给`gk3.menupick`时会画出来，`failopen-keys`经串口输入方向键与回车选择菜单项。
+- `GK3_VISOR_EFI`给出Visor fork的`visor_aa64.efi`时另跑`visor-*`：外层换成Visor（`fixture.py mkdisk --visor`，`boot.conf`按安装器写入的内容），核对Visor给出的条目ID、`LoaderEntryOneShot`时不显示菜单、`LoaderConfigTimeoutOneShot=menu-force`时显示菜单（第一级的终止路径与第二级的"其他系统"）。Visor的菜单不在串口上输出，判定读它写在ESP上的`\EFI\visor\boot.log`。
 - `espfull`场景让ESP一个字节都不剩：建日志目录失败只记在屏幕上，照样交接（写日志失败不能妨碍启动）。
 - gk3probe的条目带启动计数（`gk3probe+3.conf`），顺带验证`LoaderBootCountPath`；上机时用不带计数的文件名。
 - 镜像与容器名带`fbd-`、`fbi-`等前缀，可用`GK3_DOCKER_PREFIX`再加前缀，与其他会话共用同一个docker时互不影响。

@@ -3,7 +3,7 @@
 
   qemu_run.py --disk DISK --vars VARS.fd --log OUT.log [--code AAVMF_CODE.fd] [--timeout 600]
               [--inject-on 'keyscan.begin' --inject 'g' [--inject-delay 0.5]]
-              [--machine-opts acpi=off] [--blkdebug RULES.cfg] [--stop-on PATTERN --stop-delay 8]
+              [--machine-opts acpi=off] [--blkdebug RULES.cfg] [--stop-on PATTERN --stop-delay 8 [--stop-count 1]]
               [--cpu cortex-a76] [--trace-int INT.log]
   qemu_run.py --dumpdtb OUT.dtb [--machine-opts acpi=off]     只导出这套机器配置的 dtb 就退出
 
@@ -12,7 +12,8 @@
   菜单的按键；TerminalDxe 把它变成 ConIn 按键，ESC [ A / ESC [ B 是上 / 下）；只在第一次出现时敲 —— 第二次启动
   （假 Android）不受影响；
 - 退出码：QEMU 正常退出（客体 ResetSystem(Shutdown) / 内核关机）→ 0；超时 → 124（并杀掉 QEMU）。
-- --stop-on：串口出现这一行后再等 --stop-delay 秒就杀掉 QEMU、按"正常结束"算（退出码 0）。给真 gaokun3 内核用：
+- --stop-on：串口出现这一行后再等 --stop-delay 秒就杀掉 QEMU、按"正常结束"算（退出码 0）；--stop-count N 时第 N 次
+  出现才开始计时（Visor 的图形菜单不往串口打字，要按它第二次启动时的那一行停）。给真 gaokun3 内核用：
   它在 QEMU 的 virt 机器上没有串口驱动（CONFIG_SERIAL_AMBA_PL011 没开），EFI stub 在这里也一行不打，
   只能配合 --trace-int（QEMU -d int）看 CPU 有没有跑进内核虚拟地址。
 - --blkdebug：用 QEMU 的 blkdebug 驱动按规则给盘注入读写错误（测 misc 读失败时的 fail-open、记录写不进去时第一级的处理）。
@@ -43,6 +44,7 @@ def main():
     ap.add_argument("--blkdebug")
     ap.add_argument("--stop-on")
     ap.add_argument("--stop-delay", type=float, default=8)
+    ap.add_argument("--stop-count", type=int, default=1)
     ap.add_argument("--dumpdtb")
     ap.add_argument("--cpu", default="cortex-a76")
     ap.add_argument("--trace-int")
@@ -98,6 +100,8 @@ def main():
     kids = []
     stop_at = None
     inject_at = None     # 看到 --inject-on 之后，到这个时刻再敲（不阻塞读串口）
+    stop_seen = 0        # --stop-on 出现过几次
+    stop_buf = b""       # 还没数过的串口文字（留一段尾巴：跨块的 PATTERN 也数得到）
     pending = b""
     rc = None
     with open(a.log, "wb") as log:
@@ -131,9 +135,17 @@ def main():
                     break
                 log.write(b)
                 log.flush()
-                pending = (pending + ANSI.sub(b"", b))[-8192:]
-                if a.stop_on and not stop_at and a.stop_on.encode() in pending:
-                    stop_at = time.time() + a.stop_delay
+                clean = ANSI.sub(b"", b)
+                pending = (pending + clean)[-8192:]
+                if a.stop_on and not stop_at:
+                    pat = a.stop_on.encode()
+                    stop_buf += clean
+                    while pat in stop_buf:
+                        stop_seen += 1
+                        stop_buf = stop_buf[stop_buf.index(pat) + len(pat):]
+                    stop_buf = stop_buf[-(len(pat) - 1):] if len(pat) > 1 else b""
+                    if stop_seen >= a.stop_count:
+                        stop_at = time.time() + a.stop_delay
                 if a.on:
                     on_text += ANSI.sub(b"", b)
                     n = on_text.count(a.on.encode())
