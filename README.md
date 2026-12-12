@@ -238,7 +238,7 @@ id=<16位小写十六进制，不为全0>
 3. 试启动中：版本目录缺失（`gk3boot.efi`不存在或为空）或次数用完时标失败；否则次数减1，试启动版本成为首选候选。
 4. `cur_ver`非空时追加为候选。
 5. 要写记录时先封签、写回并读回比对；写不进去就从候选里去掉试启动版本（没扣到次数就不能试）。
-6. 依次加载候选；都失败后再依次取指针文件里的版本、目录扫描（`EFI/gk3boot/`下名字合规、有`gk3boot.efi`的子目录，按`gk3_s2_ver_cmp`降序）。扫描跳过记录里进行中与失败的`trial_ver`，以及没有被采纳的登记里的版本，所以没扣次数的试启动版本与失败的版本都不会经扫描加载。
+6. 依次加载候选；都失败后再依次取指针文件里的版本、目录扫描（`EFI/gk3boot/`下名字合规、有`gk3boot.efi`的子目录，按`gk3_s2_ver_cmp`降序）。扫描跳过记录里进行中与失败的`trial_ver`，以及没有被采纳的登记里的版本，所以没扣次数的试启动版本与失败的版本都不会经扫描加载。第5步写不进去时按读到的那份记录判断：内存里的那份没有写进`misc`，采纳登记时它的`trial_ver`已被登记的版本覆盖。
 
 加载之前把看门狗设为120秒（代码`0x10003`），第二级早期卡死时由固件复位。试启动版本加载失败或返回时，同一次开机内标失败、改加载下一个候选。
 
@@ -477,7 +477,7 @@ HAL经已挂载的`efivarfs`读写BLI变量；ROM里的`ro.boot.gk3boot.*`来自
 ### 8.1 宿主单元测试
 
 ```bash
-# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 818条断言，含按键判定、第二级版本块与第一级的决定）
+# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 823条断言，含按键判定、第二级版本块与第一级的决定）
 make check
 
 # gk3-misc init与子命令的独立校验
@@ -497,7 +497,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的只读探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省44个场景；GK3_BOOTIMG给出实机镜像时另有real）
+# 第一级与第二级：QEMU端到端（缺省46个场景；GK3_BOOTIMG给出实机镜像时另有real）
 bash scripts/test-boot.sh
 
 # gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各278项）

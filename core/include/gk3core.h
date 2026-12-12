@@ -611,7 +611,9 @@ bool gk3_s1_plan_nowrite(gk3_s1plan *p);
  * （slot = trial_slot，aux = reason）。版本块不在或没有进行中的试启动时什么都不改、返回 false；true = 要写回。
  * rec 必须是有效记录；不封签。第一级（aux 1、2、3、5）与第二级（aux 4、7）共用。 */
 bool gk3_s1_trial_failed(uint8_t *rec, uint32_t reason);
-/* 目录扫描是否跳过 ver：rec 为本次决定之后内存中的记录，rec_ok = 它有效（原本有效，或采纳时重建过）；req 可为 NULL。
+/* 目录扫描是否跳过 ver：rec 为盘上的记录 —— 本次决定之后写回成功时是内存中的那份，写回失败时是读到的那份
+ * （gk3_s1_decide 改动之前的副本：采纳登记会覆盖 trial_ver，没写进去的那份里已看不到盘上失败的版本）；
+ * rec_ok = 它有效（原本有效，或采纳时重建过）；req 可为 NULL。
  * 跳过：记录里 trial_state 为 1 或 2 时的 trial_ver；登记文件有效、而记录无效或其 req_id 不等于登记的 id 时
  * （登记没有被采纳），登记里的版本。 */
 bool gk3_s1_scan_skip(const uint8_t *rec, bool rec_ok, const gk3_s2req *req, const char *ver);

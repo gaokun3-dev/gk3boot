@@ -546,6 +546,49 @@ static void t_failed_skip(void)
           !gk3_s1_scan_skip(rec, false, NULL, "V1"), "记录无效：不读版本块，登记里的版本跳过");
 }
 
+/* 写回失败之后的目录扫描（评审 A2）：第一级把记录换回读到的那份再排除。采纳登记时内存里的 trial_ver 被登记的版本
+ * 覆盖，那份记录没写进 misc；拿它排除，盘上失败的版本就会经扫描加载（它若开机即卡死，每次开机都重复）。 */
+static void t_nowrite_scan(void)
+{
+    uint8_t rec[GK3_REC_SIZE], read[GK3_REC_SIZE];
+    gk3_s1plan p;
+    gk3_s2req q;
+
+    /* 盘上：V1 试启动失败、没有当前版本；ESP 上 V0、V1、V2，新登记 V2 */
+    gk3_rec_init(rec);
+    s2_set(rec, GK3_S2T_FAILED, 0, 0, 0x77, "V1", "");
+    memcpy(read, rec, sizeof(rec));
+    req_set(&q, "V2", 0, 3, 0x88);
+    dirs("V0", "V1", "V2");
+    gk3_s1_decide(rec, true, true, &q, dir_ok, NULL, &p);
+    CHECK(p.rec_write && p.n == 1 && p.c[0].kind == GK3_S1C_TRIAL && !strcmp(p.c[0].ver, "V2") &&
+          !gk3_s1_scan_skip(rec, true, &q, "V1"),
+          "采纳 V2 覆盖了内存里的失败记录：按这份没写进去的记录，盘上失败的 V1 不再被跳过");
+    CHECK(gk3_s1_plan_nowrite(&p) && p.n == 0 && p.why == (GK3_S1W_NO_CUR | GK3_S1W_TRIAL_NOWRITE),
+          "写回失败：不试 V2，没有首选候选");
+    CHECK(gk3_s1_scan_skip(read, true, &q, "V1") && gk3_s1_scan_skip(read, true, &q, "v2") &&
+          !gk3_s1_scan_skip(read, true, &q, "V0"),
+          "按读到的记录：失败的 V1 按记录跳过，V2 按未采纳的登记跳过，V0 照常扫描");
+    /* 盘上：V1 试启动进行中（left 2），同一份登记已采纳；扣次数写不回去 */
+    gk3_rec_init(rec);
+    s2_set(rec, GK3_S2T_PENDING, 2, 0, 0x88, "V1", "");
+    memcpy(read, rec, sizeof(rec));
+    req_set(&q, "V1", 0, 3, 0x88);
+    gk3_s1_decide(rec, true, true, &q, dir_ok, NULL, &p);
+    CHECK(p.rec_write && gk3_s1_plan_nowrite(&p) && p.n == 0 && gk3_s1_scan_skip(read, true, &q, "V1") &&
+          !gk3_s1_scan_skip(read, true, &q, "V0"), "扣次数写不回去：进行中的 V1 照样按读到的记录跳过");
+    /* 盘上记录无效（CRC 坏）、有登记：重建、采纳后写不回去 —— 换回无效的那份，登记里的版本按未采纳跳过 */
+    gk3_rec_init(rec);
+    s2_set(rec, GK3_S2T_FAILED, 0, 0, 0x77, "V1", "V0");
+    rec[100] ^= 1;
+    memcpy(read, rec, sizeof(rec));
+    req_set(&q, "V2", 0, 3, 0x99);
+    gk3_s1_decide(rec, false, true, &q, dir_ok, NULL, &p);
+    CHECK(p.rec_write && gk3_s1_plan_nowrite(&p) && p.n == 0 && gk3_s1_scan_skip(read, false, &q, "V2") &&
+          !gk3_s1_scan_skip(read, false, &q, "V0"),
+          "记录无效、重建后写不回去：读到的记录不可信，只按未采纳的登记跳过 V2");
+}
+
 /* ------------------------------------------------------------------ gk3.s1why 与 LoadOptions */
 
 static void t_opts(void)
@@ -625,5 +668,6 @@ void test_s2(void)
     t_req();
     t_decide();
     t_failed_skip();
+    t_nowrite_scan();
     t_opts();
 }

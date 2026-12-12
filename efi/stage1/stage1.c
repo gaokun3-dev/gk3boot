@@ -9,7 +9,7 @@
  *   2. 试启动中：每次加载之前先扣一次次数并写回（写不进去就这次不试）；目录缺失、次数用完、加载失败、第二级返回
  *      都把它标成失败（记录里保留失败的版本，之后的开机不再选它），改加载当前版本；
  *   3. 记录里没有可用的版本时，依次用指针文件 \EFI\gk3boot\current 里的版本、目录扫描（版本串降序，跳过进行中
- *      与失败的试启动版本、没被采纳的登记里的版本）；
+ *      与失败的试启动版本、没被采纳的登记里的版本；记录写不回去时按读到的那份记录判断）；
  *   4. 全都不行：终止路径 —— 屏幕上列出原因，外层支持 LoaderConfigTimeoutOneShot 时写 menu-force 后冷复位
  *      （外层显示菜单、不倒计时），否则 60 秒后关机。不会形成无人值守的重启循环。
  *
@@ -47,7 +47,7 @@ static EFI_LOADED_IMAGE_PROTOCOL *self_li;
 static gk3_disk disk;
 static gk3_part misc;
 static bool disk_ok;                   /* 找到唯一整盘、misc 唯一，且记录所在的 2 KiB 读成功 */
-static bool rec_valid;                 /* 内存里的记录有效（原本有效，或采纳登记时重建过）：目录扫描的排除规则用 */
+static bool rec_valid;                 /* S->rec 有效（原本有效，或采纳登记时重建过）：目录扫描的排除规则用 */
 static gk3_s2req req;
 static bool have_req;
 static gk3_s1plan plan;
@@ -60,6 +60,7 @@ static const char *const kKind[] = {"?", "trial", "current", "pointer", "scan"};
  * 而第一级的 PE 有 64 KiB 的上限 */
 static struct s1 {
     uint8_t rec[GK3_REC_SIZE], back[GK3_REC_SIZE];
+    uint8_t read[GK3_REC_SIZE];        /* 读到的记录（gk3_s1_decide 改动之前）：写回失败时换回 rec，盘上仍是这一份 */
     CHAR16 opts16[OPTS_MAX];
     struct {                           /* 试过的候选与失败原因（终止路径逐行列出；同名只试一次） */
         char ver[64];
@@ -319,14 +320,20 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         terminal();
     }
     read_record(&rec_ok, &rec_wr);
+    gk3_memcpy(S->read, S->rec, GK3_REC_SIZE);
     have_req = read_small("trial", tb, sizeof(tb), &tn) && gk3_s2req_parse(tb, tn, &req) == GK3_OK;
     gk3_s1_decide(S->rec, rec_ok, rec_wr, have_req ? &req : NULL, dir_ok, NULL, &plan);
     rec_valid = rec_ok;
     if (plan.rec_write) {
-        bool ok = write_record();
-        rec_valid = gk3_rec_validate(S->rec) == GK3_OK;
-        if (!ok)
+        if (write_record()) {
+            rec_valid = gk3_rec_validate(S->rec) == GK3_OK;
+        } else {
+            /* 写回失败：内存里改过的这份没写进去，不能再用来排除扫描的版本 —— 采纳登记时它的 trial_ver 已被登记的
+             * 版本覆盖，盘上失败或进行中的版本就会经扫描加载。换回读到的记录：那个版本按记录跳过，登记里的版本按
+             * "没被采纳"跳过（读到的 req_id 不等于登记的 id，或记录无效），两样都不会经扫描加载 */
+            gk3_memcpy(S->rec, S->read, GK3_REC_SIZE);
             gk3_s1_plan_nowrite(&plan);   /* 这次不试启动：没有扣到次数就不能试 */
+        }
     }
     for (unsigned k = 0; k < plan.n; k++)
         try_ver(plan.c[k].ver, plan.c[k].kind);

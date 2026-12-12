@@ -101,6 +101,9 @@
 #                       记录里的失败版本不变
 #   s1-trial-missing    登记的版本目录不存在 → 立即标失败（事件 15 aux 5）
 #   s1-trial-nowrite    记录所在扇区写不进去（blkdebug）→ 这次不试启动；没有当前版本、没有指针 → 目录扫描跳过试启动版本
+#   s1-nowrite-failed   记录里 0.4.1 试启动已失败（它立即冷复位）、没有当前版本与指针，新登记 0.4.2，记录写不进去 → 不试 0.4.2；
+#                       扫描按读到的记录跳过失败的 0.4.1、按"没被采纳"跳过 0.4.2 → 加载 0.3.9
+#   s1-failed-adopt     s1-nowrite-failed 的对照（记录写得进去）：采纳 0.4.2、覆盖失败的 0.4.1 → 试启动 0.4.2
 #   s1-norecord-pointer 记录全零 → 按指针文件加载（gk3.s1why=no_cur,pointer），不扫描；动作模式的第二级在记录里记事件 16
 #   s1-norecord-scan    记录全零、没有指针 → 目录扫描按版本降序（0.10.0 > 0.9.0）
 #   s1-record-newer     记录的版本号是 2（以后的格式）+ 登记文件 → 不重建、不写，按指针文件加载；misc 逐字节不变
@@ -130,7 +133,8 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           rab-normal rab-recovery
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fox menu-fox-absent failopen-menu failopen-trial
           s1-cur s1-options s1-trial-ok s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
-          s1-trial-missing s1-trial-nowrite s1-norecord-pointer s1-norecord-scan s1-record-newer s1-none
+          s1-trial-missing s1-trial-nowrite s1-nowrite-failed s1-failed-adopt s1-norecord-pointer s1-norecord-scan
+          s1-record-newer s1-none
           legacy-migrate legacy-trial-reset legacy-trial-reset-scan)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
@@ -1157,6 +1161,39 @@ EOF
             no_fake "$d/serial-1.txt" || r=1
             s1_obs "$s" "$d" 1 0.4.0 0 trial_nowrite,no_cur,scan || r=1
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-nowrite-failed|s1-failed-adopt)
+        if [ "$s" = s1-nowrite-failed ]; then
+            say "s1-nowrite-failed：记录里 0.4.1 试启动已失败、没有当前版本与指针；新登记 0.4.2，记录写不进去 → 不试 0.4.2；"
+            say "  扫描按读到的记录跳过失败的 0.4.1、按没被采纳跳过 0.4.2 → 加载 0.3.9"
+        else
+            say "s1-failed-adopt（s1-nowrite-failed 的对照，记录写得进去）：采纳 0.4.2、覆盖失败的 0.4.1 → 试启动 0.4.2"
+        fi
+        # 0.4.1 是立即冷复位的假第二级：经扫描加载了它，每次开机都会重复（评审 A2）
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.3.9=print --s2-dir 0.4.1=reset --s2-dir 0.4.2=print --trial 0.4.2,a,3,8888888888888888 && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-trial 0.4.1 --s2-state failed --s2-left 0 \
+                --s2-slot a --s2-req-id 7777777777777777 >/dev/null && {
+            r=0
+            Q=(--timeout 120)
+            if [ "$s" = s1-nowrite-failed ]; then
+                # 同 s1-trial-nowrite：GK3 记录在 LBA 50–53，只让写失败
+                printf '[inject-error]\nevent = "write_aio"\niotype = "write"\nerrno = "5"\nsector = "50"\n' > "$d/blkdebug.cfg"
+                Q+=(--blkdebug "$d/blkdebug.cfg")
+            fi
+            s1_run "$s" "$d" 1 || r=1
+            t "失败的 0.4.1 一次也没加载" sh -c "! grep -q 'GK3-FAKE-S2 reset dir=' '$d/serial-1.txt'" || r=1
+            t "假第二级只起了一次" test "$(grep -c 'GK3-FAKE-S2 [a-z]* dir=' "$d/serial-1.txt")" = 1 || r=1
+            if [ "$s" = s1-nowrite-failed ]; then
+                t "加载 0.3.9（gk3.s1why=trial_nowrite,no_cur,scan）" \
+                    grep -qF "$(fake_line print 0.3.9 "$(s1opts "" 0.3.9 0 trial_nowrite,no_cur,scan)")" "$d/serial-1.txt" || r=1
+                python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            else
+                t "试启动 0.4.2（gk3.trial=1）" \
+                    grep -qF "$(fake_line print 0.4.2 "$(s1opts "" 0.4.2 1)")" "$d/serial-1.txt" || r=1
+                python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 0 \
+                    --s2 state=pending --s2 left=2 --s2 slot=a --s2 req=8888888888888888 --s2 trial=0.4.2 --s2 cur= || r=1
+            fi
             [ $r = 0 ]; } ;;
     s1-norecord-pointer)
         say "s1-norecord-pointer：记录全零 → 按指针文件加载 0.4.0（gk3.s1why=no_cur,pointer），版本更高的 0.5.0 不经扫描加载；"
