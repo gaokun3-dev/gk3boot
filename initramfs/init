@@ -397,6 +397,7 @@ do_reboot() {
     early_fail "reboot -f returned"
 }
 do_poweroff() {
+    local rc
     log "poweroff: $1"
     screen_msg "Powering off" "$1"
     fbd_stop
@@ -404,7 +405,15 @@ do_poweroff() {
     # 电源键外层直接启动这个条目，而不是它的默认项（同 HAL 的正常关机，规格 9.2）。只在 OneShot 等于
     # LoaderEntrySelected 时删；失败只记日志，照常关机
     if [ "$EFIVARS_OK" = 1 ]; then
-        fbd_sub --clear-oneshot || log "oneshot: not cleared (rc=$?)"
+        fbd_sub --clear-oneshot
+        rc=$?
+        # 142 = 128 + SIGALRM：子命令开头的 alarm(5) 到时，进程在可中断的等待中或系统调用返回时被结束。后一种情况下
+        # 调用已经做完，变量可能已删，不能记成 not cleared。uefisecapp 的调用本身卡住时（不可中断）结束不了，停在 fbd_sub
+        case "$rc" in
+            0) ;;
+            142) log "oneshot: did not finish within 5 s (rc=142) - LoaderEntryOneShot state unknown" ;;
+            *) log "oneshot: not cleared (rc=$rc)" ;;
+        esac
     fi
     sync
     sleep 1
