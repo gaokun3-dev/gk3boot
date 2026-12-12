@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# gk3boot.efi 一键：构建 → 准备测试载荷 → 造夹具盘 → QEMU aarch64 + AAVMF + systemd-boot 257.13
-# → 收串口 → 判 PASS/FAIL。说明见 README.md §10。
+# 第一级与第二级一键：构建 → 准备测试载荷 → 造测试盘 → QEMU aarch64 + AAVMF + systemd-boot 257.13
+# → 收串口 → 判 PASS/FAIL。说明见 README.md §8.2。
 #
-#   bash scripts/test-boot.sh                       全部场景（real linux-a linux-b force-a badsha miscerr）
+#   bash scripts/test-boot.sh                       全部场景（列表见 qemu/run-boot-tests.sh 的开头；没有 GK3_BOOTIMG 时跳过 real）
 #   bash scripts/test-boot.sh linux-a badsha        只跑列出的场景
 #   GK3_BOOTIMG=/path/boot.img bash scripts/test-boot.sh real
 #       real 场景用的真 boot.img（不给就跳过 real）

@@ -8,7 +8,7 @@
 #
 # 分工：本文件只管"环境 + 界面"——挂文件系统、USB 角色与 gadget、不挂起、空闲关机、tty1 文本菜单、
 #   按键。fastboot 协议本身、清 BCB、擦数据都在 /bin/gk3-fastbootd（另一份代码）。
-#   两边的接口约定见 README.md §13.3（退出码、子命令、环境变量、状态文件）。
+#   两边的接口约定见 README.md §6.2（退出码、子命令、环境变量、状态文件）。
 #   分工原则：一块盘一个写者；本文件是 PID 1，管生命周期、USB gadget / UDC / role 与界面；
 #     守护进程管协议与盘写，不碰 UDC、不调 reboot()，用退出码告诉这里接下来做什么。
 #   gk3-fastbootd 不在 → 显示 "executor missing"，菜单照样能用（重启 / 关机 / 看日志）。
@@ -292,7 +292,7 @@ fbd_start() {
     fi
     rm -f "$RUN/fastbootd.rc" "$RUN/fastbootd.pid" "$RUN/fastbootd.status"
     # 包一层子 shell 记退出码：PID 1 的 ash 不保证及时回收，靠 kill -0 判活会被僵尸骗。
-    # --usb-nosetup：gadget / functionfs 是这里建的，守护进程只往 $GK3_FFS/ep0 写描述符（README §13.3）。
+    # --usb-nosetup：gadget / functionfs 是这里建的，守护进程只往 $GK3_FFS/ep0 写描述符（README §6.2）。
     # 其余输入走上面 export 的 GK3_* 环境变量；gk3.esp / gk3.dispatch / gk3.fbtcp 它自己读 /proc/cmdline。
     ( "$FBD" --usb-nosetup >> "$FBD_LOG" 2>&1 &
       echo $! > "$RUN/fastbootd.pid"
@@ -325,7 +325,7 @@ fbd_stop() {
     log "fastbootd: stopped"
 }
 
-# 退出码约定（README §13.3，gk3-fastbootd 的 fbd.h FB_EXIT_*）：
+# 退出码约定（README §6.2，gk3-fastbootd 的 fbd.h FB_EXIT_*）：
 #   0 = 冷重启（fastboot reboot；或 gk3.dispatch=1 时的 reboot-bootloader / -fastboot / -recovery —— 守护进程已先
 #       写好 BCB，gk3boot 下次把机器送回这里；状态文件第一行写明是哪一种）
 #   10 = 关机

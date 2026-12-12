@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gk3probe.efi 一键：构建 → 造夹具盘 → QEMU aarch64 + AAVMF + systemd-boot 257.13 无头启动 → 收串口 → 判 PASS/FAIL。
-# 说明见 README.md §9。
+# 说明见 README.md §8.2。
 #
 #   bash scripts/test-probe.sh                      五个场景（first second strictnx broken espfull）
 #   bash scripts/test-probe.sh first broken         只跑列出的场景

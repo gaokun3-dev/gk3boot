@@ -1,6 +1,6 @@
 /* gk3-fastbootd：入口。
  *
- * 在执行端 initramfs 里由 /init（PID 1，管生命周期与界面）这样调（README §13.3，唯一的约定写法）：
+ * 在执行端 initramfs 里由 /init（PID 1，管生命周期与界面）这样调（README §6.2，唯一的约定写法）：
  *   常驻：   gk3-fastbootd --usb-nosetup               gadget / UDC / role 归 /init；本进程只往 $GK3_FFS/ep0 写描述符
  *   子命令： gk3-fastbootd --wipe-data [--confirm]     恢复出厂（/init 先停掉常驻实例：同一块盘只有一个写者）
  *            gk3-fastbootd --clear-bcb                 只清 BCB

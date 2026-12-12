@@ -630,7 +630,7 @@ bool gk3_log_open_seq(gk3_logfile *lf, EFI_HANDLE dev, const CHAR16 *dir, const 
     if (!dev || !(root = open_volume(dev)))
         return false;
     /* ESP 快满时干脆不写：QEMU 夹具（AAVMF 2025.02 的 FAT 驱动）实测，在满盘上建目录会返回 VOLUME_FULL，
-     * 却留下一个起始簇为 0（= 指向根目录）的目录项 —— FAT 坏了、目录成环（README §10 espfull 场景）。
+     * 却留下一个起始簇为 0（= 指向根目录）的目录项 —— FAT 坏了、目录成环（README §8.2 的 espfull 场景）。
      * 日志永远不值得冒这个险。拿不到 FileSystemInfo 也按"别写"处理。 */
     {
         /* 卷标是变长的（FAT 最多 11 个字符）；不够大就按固件报的大小再要一次 */

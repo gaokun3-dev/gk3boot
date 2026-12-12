@@ -16,7 +16,7 @@
  *                                efivarfs）或目录打不开 → 退出码 1。给目录时（主机测试）不查文件系统类型。
  *
  * 输出一律英文 ASCII：Linux VT 的字体画不了 CJK。
- * 只读：清 BCB、擦数据、写槽都是 gk3-fastbootd 的事（接口见 README.md §13）。
+ * 只读：清 BCB、擦数据、写槽都是 gk3-fastbootd 的事（接口见 README.md §6.2）。
  */
 #define _GNU_SOURCE
 #include <ctype.h>

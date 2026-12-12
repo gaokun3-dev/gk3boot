@@ -15,7 +15,7 @@
  *
  * 内核这一侧（libstub，v7.2-rc2）：zboot.c:35-100 只取 LoadedImage 的 LoadOptions，不看 FilePath / DeviceHandle；
  * initrd 先找 LINUX_EFI_INITRD_MEDIA 设备路径上的 LoadFile2（efi-stub.c:172 → efi_load_initrd）。
- * （这两处出自 git.kernel.org v7.2-rc2 的原文，本地 refs/ 里没有 libstub —— 见 README §10 的已知限制。）
+ * （这两处出自 git.kernel.org v7.2-rc2 的原文，本地 refs/ 里没有 libstub —— 见 README §8.3 的已知限制。）
  */
 #ifndef GK3BOOT_HANDOFF_H
 #define GK3BOOT_HANDOFF_H

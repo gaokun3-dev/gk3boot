@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键：gk3boot 拉起执行端的 QEMU 端到端（说明见 README.md §15）。
+# 一键：gk3boot 拉起执行端的 QEMU 端到端（说明见 README.md §8.2）。
 #
 #   bash scripts/test-executor.sh              exec-* 五个端到端场景 + 分派相关的三个（bcb-dispatch migrate exec-missing）
 #   bash scripts/test-executor.sh all          test-boot.sh 的全部场景（含 exec-*）

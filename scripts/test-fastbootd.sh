@@ -2,7 +2,7 @@
 # gk3-fastbootd（统一启动入口的 fastboot 执行端）一键离线测试：
 #   arm64 容器里静态编译 → 造 loop 盘（出厂 / 双系统 / 重名 / 缺分区 / 两块好盘 / 克隆盘）→ 起 TCP 模式的守护进程 →
 #   用 Debian 包里的真 fastboot 主机工具跑测试命令 → 判 PASS/FAIL。
-# 说明见 README.md §13。
+# 说明见 README.md §8.2、§6。
 #
 #   bash scripts/test-fastbootd.sh
 #   GK3_DEBIAN_MIRROR=http://mirrors.ustc.edu.cn/debian bash scripts/test-fastbootd.sh   换源构建镜像

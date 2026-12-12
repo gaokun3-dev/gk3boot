@@ -7,7 +7,7 @@
 
 只准动两处：BCAB 的槽位字段与 CRC（misc+2048 的 12–15、28–31 字节）、GK3 记录（misc+8192 起 2048 字节）。
 BCB（0–2047）、BCAB 其余字节、16 KiB 起的系统区（含 virtual_ab）一个字节都不能变。
-解码在这里用 Python 独立写一遍（boot_control_definition.h 的位号、README §5 的 GK3 布局），不调 libgk3core。
+解码在这里用 Python 独立写一遍（boot_control_definition.h 的位号、README §3.3 的 GK3 布局），不调 libgk3core。
 """
 import argparse
 import struct

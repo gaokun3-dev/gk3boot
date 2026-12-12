@@ -389,7 +389,7 @@ bool gk3_rec_migrated(const uint8_t *rec);
 /* 置 / 清 flags 里的一位（不碰其他位） */
 void gk3_rec_set_flag(uint8_t *rec, uint32_t flag, bool on);
 /* 偏移 356：分派开关关着时，上一次"看到但没消费"的那份 BCB 的 CRC32（0 = 没有）。
- * 只用来让同一份 BCB 只记一次事件 / 只写一次 ESP 日志（README §11）。 */
+ * 只用来让同一份 BCB 只记一次事件 / 只写一次 ESP 日志（README §3.3）。 */
 uint32_t gk3_rec_bcb_seen(const uint8_t *rec);
 void gk3_rec_set_bcb_seen(uint8_t *rec, uint32_t crc);
 /* 首跑迁移（§4.10）：把 bcb 原文 / 摘要抄进记录、置迁移标记与分派版本、记一条 MIGRATED（BCB 非空时

@@ -1,4 +1,4 @@
-/* 测试用的假 gk3-fastbootd：只实现 /init 与 gk3-fastbootd 之间的【接口】（README §13.3），不实现 fastboot 协议。
+/* 测试用的假 gk3-fastbootd：只实现 /init 与 gk3-fastbootd 之间的【接口】（README §6.2），不实现 fastboot 协议。
  * 常驻 = 不带子命令（/init 给 --usb-nosetup）；子命令 --wipe-data [--confirm] / --clear-bcb。
  * 由 scripts/test-initramfs.sh 编成静态 aarch64，放进测试 overlay 的 /bin/gk3-fastbootd。
  *

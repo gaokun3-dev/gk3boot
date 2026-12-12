@@ -214,7 +214,7 @@ def esp_tree(stage, variant, loader_default="*-android-a.conf"):
         return dict(oneshot=None, default_entry="%s-android-a.conf" % MID)
     put("EFI/gk3boot/probe/gk3probe.efi", open(probe, "rb").read())
     # 条目带启动计数（+3），顺带验证 LoaderBootCountPath；OneShot 写不带计数的 id "gk3probe.conf"
-    # （systemd-boot 去掉计数后比 id，boot.c:1340-1376）。上机步骤用不带计数的文件名，见 README §9。
+    # （systemd-boot 去掉计数后比 id，boot.c:1340-1376）。上机步骤用不带计数的文件名，见 README §8.2。
     put("loader/entries/gk3probe+3.conf", (
         "title      gk3probe (E3) — 只读探针\n"
         "sort-key   zzgk3probe\n"
@@ -931,7 +931,7 @@ def bcab_slot(prio, tries, ok):
 
 
 def gk3_record(migrated=False, streak=0, ok_streak=0):
-    """GK3 记录 v1（README §5 的布局）：magic / version / size / flags，boot_streak 在 20、ok_streak 在 27，CRC32 在 2044。"""
+    """GK3 记录 v1（README §3.3 的布局）：magic / version / size / flags，boot_streak 在 20、ok_streak 在 27，CRC32 在 2044。"""
     r = bytearray(2048)
     struct.pack_into("<IHHII", r, 0, 0x52334B47, 1, 2048, 1 if migrated else 0, 1 if migrated else 0)
     r[20] = streak

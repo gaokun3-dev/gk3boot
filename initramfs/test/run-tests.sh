@@ -7,7 +7,7 @@
 # 1. 取通用 arm64 内核 + 它的模块（Debian linux-image-*-arm64-unsigned；缓存在 build/cache-fbi/）。
 #    本机内核把 configfs / f_fs / evdev 都编进去了，Debian 的是模块 —— 测试 overlay 里带上、由 test-hook insmod。
 #    dummy_hcd 同时给出一个 UDC（dummy_udc.0）和一个主机：gadget 绑上之后会被"主机"真的枚举一遍。
-# 2. 编假 gk3-fastbootd（test/fake-fastbootd.c）：只实现接口（README §13），不实现协议。
+# 2. 编假 gk3-fastbootd（test/fake-fastbootd.c）：只实现接口（README §6.2），不实现协议。
 # 3. 造一块 GPT 盘（misc 照实机向量）给 gk3-fbi status 读。
 # 4. qemu_fbi.py 逐个场景起 QEMU：-kernel vmlinuz -initrd "fastboot.img + 测试 overlay"，
 #    串口收界面输出，HMP sendkey 往 virtio-keyboard 注入音量 / 电源 / 方向键。

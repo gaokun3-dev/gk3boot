@@ -1,4 +1,4 @@
-/* gk3-fastbootd：给 /init 用的子命令（README §13.3）。/init 先停掉常驻实例再调（同一块盘只有一个写者）。
+/* gk3-fastbootd：给 /init 用的子命令（README §6.2）。/init 先停掉常驻实例再调（同一块盘只有一个写者）。
  *
  *   --wipe-data            恢复出厂。自己判"免二次确认"：成立就擦 → 0；不成立 → 3（/init 显示确认页）
  *   --wipe-data --confirm  用户已在确认页确认：照擦 → 0
