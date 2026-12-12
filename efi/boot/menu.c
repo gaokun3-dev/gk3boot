@@ -71,7 +71,7 @@ static abs_pointer *touch_open(void)
         !(hw->started & 0xff)) {
         EFI_STATUS st = hw->start(hw);
         hw->config_gpio();
-        gk3_logf("menu: touch start: %s\n", gk3_efi_strerror(st));
+        gk3_logd("menu: touch start: %s\n", gk3_efi_strerror(st));
     }
     UINTN n = 0;
     EFI_HANDLE *hs = NULL;
@@ -86,11 +86,11 @@ static abs_pointer *touch_open(void)
     }
     gk3_free(hs);
     if (ap)
-        gk3_logf("menu: touch x %llu..%llu y %llu..%llu\n", (unsigned long long)ap->mode->min_x,
+        gk3_logd("menu: touch x %llu..%llu y %llu..%llu\n", (unsigned long long)ap->mode->min_x,
                  (unsigned long long)ap->mode->max_x, (unsigned long long)ap->mode->min_y,
                  (unsigned long long)ap->mode->max_y);
     else
-        gk3_logf("menu: no touch AbsolutePointer\n");
+        gk3_logd("menu: no touch AbsolutePointer\n");
     return ap;
 }
 
@@ -300,6 +300,9 @@ static bool touch_map(const abs_mode *m, const abs_state *s, unsigned map, unsig
 
 #define SCAN_POWER 0x0102      /* 本机电源键短按（ButtonsDxe 报的是 SCAN_SUSPEND） */
 
+/* 菜单画出之后（含 touch_open）只用 gk3_logd 记日志：fail-open 时 gk3_lg.screen 为真，gk3_logf 会经 ConOut 把文字
+ * 画在菜单上；光标在最后一行时换行还会让 GraphicsConsole 整屏上滚，菜单的图像随之上移，而触摸仍按 row_at 的原坐标
+ * 判定，可能选中相邻的项。这些行照样进内存缓冲，调用方写 ESP 日志时一并写入。 */
 gk3_menu_end gk3_menu_run(const gk3_menu_req *req, gk3_pick *out)
 {
     if (EFI_ERROR(gk3_bs->LocateProtocol((EFI_GUID *)&gk3_guid_gop, NULL, (void **)&g_gop)) || !g_gop ||
@@ -329,7 +332,7 @@ gk3_menu_end gk3_menu_run(const gk3_menu_req *req, gk3_pick *out)
     unsigned held = 0, i;
     for (i = 0; i < 1000 && (held = gk3_keys_read(GK3_KEY_POWER | GK3_KEY_UP | GK3_KEY_DOWN)) != 0; i++)
         gk3_bs->Stall(10000);
-    gk3_logf("menu: keys released after %u ms%s\n", i * 10, held ? " (still held at 10 s, continuing)" : "");
+    gk3_logd("menu: keys released after %u ms%s\n", i * 10, held ? " (still held at 10 s, continuing)" : "");
     /* 4. 清空 ConIn：按着键时排进来的按下事件不算 */
     EFI_INPUT_KEY k;
     while (gk3_st->ConIn->ReadKeyStroke(gk3_st->ConIn, &k) == EFI_SUCCESS)
@@ -389,13 +392,13 @@ gk3_menu_end gk3_menu_run(const gk3_menu_req *req, gk3_pick *out)
         }
         if (pick >= 0) {
             fill(0, 0, W, H, 0);
-            gk3_logf("menu: picked %s\n", gk3_pick_name(g_item[pick]));
+            gk3_logd("menu: picked %s\n", gk3_pick_name(g_item[pick]));
             *out = g_item[pick];
             return GK3_MENU_PICKED;
         }
         if (gk3_us_since(idle0) >= (uint64_t)GK3_MENU_IDLE_SEC * 1000000u) {
             fill(0, 0, W, H, 0);
-            gk3_logf("menu: no input for %u s\n", GK3_MENU_IDLE_SEC);
+            gk3_logd("menu: no input for %u s\n", GK3_MENU_IDLE_SEC);
             return GK3_MENU_IDLE;
         }
         gk3_bs->Stall(10000);

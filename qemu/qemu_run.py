@@ -2,14 +2,15 @@
 """无头跑一次 QEMU aarch64 + AAVMF，收串口输出，直到虚拟机关机或超时。
 
   qemu_run.py --disk DISK --vars VARS.fd --log OUT.log [--code AAVMF_CODE.fd] [--timeout 600]
-              [--inject-on 'keyscan.begin' --inject 'g']
+              [--inject-on 'keyscan.begin' --inject 'g' [--inject-delay 0.5]]
               [--machine-opts acpi=off] [--blkdebug RULES.cfg] [--stop-on PATTERN --stop-delay 8]
               [--cpu cortex-a76] [--trace-int INT.log]
   qemu_run.py --dumpdtb OUT.dtb [--machine-opts acpi=off]     只导出这套机器配置的 dtb 就退出
 
 - 串口接 stdio：原样（含 ANSI 转义）写进 --log；
-- 看到 --inject-on 那一行后，往串口敲 --inject 的字符（测探针的按键记录；TerminalDxe 把它变成 ConIn 按键）；
-  只在第一次出现时敲 —— 第二次启动（假 Android）不受影响；
+- 看到 --inject-on 那一行后等 --inject-delay 秒（缺省 0.5），往串口敲 --inject 的字符（测探针的按键记录、fail-open
+  菜单的按键；TerminalDxe 把它变成 ConIn 按键，ESC [ A / ESC [ B 是上 / 下）；只在第一次出现时敲 —— 第二次启动
+  （假 Android）不受影响；
 - 退出码：QEMU 正常退出（客体 ResetSystem(Shutdown) / 内核关机）→ 0；超时 → 124（并杀掉 QEMU）。
 - --stop-on：串口出现这一行后再等 --stop-delay 秒就杀掉 QEMU、按"正常结束"算（退出码 0）。给真 gaokun3 内核用：
   它在 QEMU 的 virt 机器上没有串口驱动（CONFIG_SERIAL_AMBA_PL011 没开），EFI stub 在这里也一行不打，
@@ -49,6 +50,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--inject-on")
     ap.add_argument("--inject", default="g")
+    ap.add_argument("--inject-delay", type=float, default=0.5)
     ap.add_argument("--net-fwd", type=int)
     ap.add_argument("--on")
     ap.add_argument("--run")
@@ -95,11 +97,18 @@ def main():
     on_text = b""
     kids = []
     stop_at = None
+    inject_at = None     # 看到 --inject-on 之后，到这个时刻再敲（不阻塞读串口）
     pending = b""
     rc = None
     with open(a.log, "wb") as log:
         log.write(("# " + " ".join(cmd) + "\n").encode())
         while True:
+            if inject_at and time.time() >= inject_at:
+                p.stdin.write(a.inject.encode())
+                p.stdin.flush()
+                injected = True
+                inject_at = None
+                log.write(("\n# INJECTED %r at %.1fs\n" % (a.inject, time.time() - t0)).encode())
             if stop_at and time.time() >= stop_at:
                 p.kill()
                 p.wait()
@@ -113,7 +122,7 @@ def main():
                 print("✗ QEMU 超时（%d 秒）" % a.timeout, file=sys.stderr)
                 rc = 124
                 break
-            r, _, _ = select.select([p.stdout], [], [], 0.5)
+            r, _, _ = select.select([p.stdout], [], [], 0.1 if inject_at else 0.5)
             if r:
                 b = os.read(p.stdout.fileno(), 65536)
                 if not b:
@@ -139,12 +148,8 @@ def main():
                         cut = len(on_text) - keep
                         on_seen -= on_text[:cut].count(a.on.encode())
                         on_text = on_text[cut:]
-                if a.inject_on and not injected and a.inject_on.encode() in pending:
-                    time.sleep(0.5)
-                    p.stdin.write(a.inject.encode())
-                    p.stdin.flush()
-                    injected = True
-                    log.write(("\n# INJECTED %r at %.1fs\n" % (a.inject, time.time() - t0)).encode())
+                if a.inject_on and not injected and not inject_at and a.inject_on.encode() in pending:
+                    inject_at = time.time() + a.inject_delay
             elif p.poll() is not None:
                 rc = 0
                 break

@@ -84,7 +84,9 @@
 #                    不写 OneShot、misc 不变
 #   failopen-trial   试启动版本遇到 VAB 合并中、_b 不可启动且没有执行端 → fail-open，记录标试启动失败（aux 4）；
 #                    menupick=android → 预置 OneShot（规格 P6）→ 冷复位 → 第一级加载当前版本（它同样 fail-open 时停下）
-#   failopen-idle    （不在缺省列表）fail-open 不给 menupick → 300 秒没有输入 → 由 gk3boot 关机
+#   failopen-keys    fail-open 菜单画出来（不给 menupick），串口敲"上、回车"选关机 → 由 gk3boot 关机；菜单画出之后的日志
+#                    只进 ESP 日志，不经 ConOut 叠在菜单上（屏幕上 menu: items 之后没有 menu.c 的行）
+#   failopen-idle    （不在缺省列表）fail-open 不给 menupick → 300 秒没有输入 → 由 gk3boot 关机；菜单之后的日志同上
 #
 # 两级加载（第一级 efi/stage1/stage1.c；fixture.py mkdisk --layout s1|legacy）。第二级用本次构建的 gk3boot.efi（real）或假第二级
 # qemu/fake-s2.c（print / return / reset：先在串口上打出自己所在的目录与收到的 LoadOptions）。用真第二级的场景大多让它跑观察模式
@@ -132,6 +134,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           boot-corrupt-switch boot-ioerr boot-corrupt-trial
           rab-normal rab-recovery
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fox menu-fox-absent failopen-menu failopen-trial
+          failopen-keys
           s1-cur s1-options s1-trial-ok s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
           s1-trial-missing s1-trial-nowrite s1-nowrite-failed s1-failed-adopt s1-norecord-pointer s1-norecord-scan
           s1-record-newer s1-none
@@ -414,6 +417,31 @@ s1_obs() {
         --dt-marker "gk3boot-dtb-$slot-$RUN" --initrd-marker "$IMARK"
 }
 no_fake() { t "串口：没有假第二级起来" sh -c "! grep -q 'GK3-FAKE-S2' '$1'"; }
+
+# fail-open 菜单画出之后（评审 B1）：屏幕（串口）上 "menu: items" 那一行之后不再有 menu.c 的行，ESP 日志里照样有。
+# menu_quiet 串口文字 ESP日志 ESP日志里菜单之后必须有的行（正则）…
+menu_quiet() {
+    python3 - "$@" <<'EOF'
+import re, sys
+bad = 0
+def ok(c, w):
+    global bad
+    print("  %s %s" % ("✓" if c else "✗", w))
+    bad += not c
+def after_items(f):
+    L = open(f, encoding="utf-8", errors="replace").read().splitlines()
+    i = [k for k, x in enumerate(L) if x.startswith("menu: items ")]
+    return L[i[-1] + 1:] if i else None
+s, lg = after_items(sys.argv[1]), after_items(sys.argv[2])
+ok(s is not None, "屏幕上有 menu: items（画菜单之前那一行）")
+leak = [x for x in s or [] if x.startswith("menu: ")]
+ok(s is not None and not leak, "菜单画出之后屏幕上没有 menu.c 的行" + ("：%s" % leak if leak else ""))
+ok(lg is not None, "ESP 日志里有 menu: items")
+for pat in sys.argv[3:]:
+    ok(lg is not None and any(re.search(pat, x) for x in lg), "ESP 日志里菜单之后有 /%s/" % pat)
+sys.exit(1 if bad else 0)
+EOF
+}
 
 OBS="gk3.observe=1"
 for s in "${SCEN[@]}"; do
@@ -1016,7 +1044,27 @@ EOF
                 grep -q '^!! FAIL-OPEN at boot: ' '$d/serial-1.txt' &&
                 grep -q '^gk3boot.result=poweroff (fail-open: no input for 300 s) ' '$d/serial-1.txt' &&
                 grep -q '^# qemu exit=0 ' '$d/serial-1.txt'" || r=1
+            menu_quiet "$d/serial-1.txt" "$d/log-1.txt" '^menu: keys released after [0-9]+ ms$' '^menu: no input for 300 s$' || r=1
             t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    failopen-keys)
+        say "failopen-keys：fail-open 菜单画出来（不给 menupick）→ 串口敲 上、回车 选关机；菜单画出之后的日志只进 ESP 日志"
+        s1fresh "$d" "$OBS" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --corrupt-a && {
+            r=0
+            # "menu: items" 在画菜单之前打出；之后还要启动触摸、等按键松开、清空 ConIn 才接受输入：5 秒后再敲。
+            # 按键没生效时菜单要等 300 秒才关机，这里 120 秒就算超时
+            Q=(--inject-on "menu: items " --inject $'\e[A\r' --inject-delay 5 --timeout 120)
+            s1_run "$s" "$d" 1 || r=1
+            t "fail-open 菜单里按键选了关机（上 = 绕到最后一项），由 gk3boot 关机" sh -c "
+                grep -q '^!! FAIL-OPEN at boot: ' '$d/serial-1.txt' &&
+                grep -q '^fail-open: picked poweroff\$' '$d/serial-1.txt' &&
+                grep -q '^gk3boot.result=poweroff (fail-open: power off) ' '$d/serial-1.txt' &&
+                grep -q '^# qemu exit=0 ' '$d/serial-1.txt'" || r=1
+            menu_quiet "$d/serial-1.txt" "$d/log-1.txt" '^menu: no touch AbsolutePointer$' \
+                '^menu: keys released after [0-9]+ ms$' '^menu: picked poweroff$' || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     s1-cur)
