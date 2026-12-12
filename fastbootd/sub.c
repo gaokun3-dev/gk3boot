@@ -25,6 +25,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "fbd.h"
 
@@ -192,6 +193,10 @@ int fb_sub_clear_oneshot(const char *efivars)
     char err[400];
     int r;
 
+    /* 在关机路径上运行（/init 的 do_poweroff）：uefisecapp 的调用卡住时不能拖住关机，空闲关机本来就是为了无人看管时不
+     * 耗尽电池。5 秒后 SIGALRM 的缺省动作结束本进程，/init 记下 rc=142 后照常关机（同 HAL 关机时的 alarm(5)，
+     * device boot_control/Bli.cpp:310）。卡在内核里不可中断的调用这样救不了，在等待中的能救 */
+    alarm(5);
     if ((r = fb_efivar_get(efivars, "LoaderEntryOneShot", one, sizeof(one), &one_len, err, sizeof(err))) <= 0) {
         if (r < 0)
             fb_log("--clear-oneshot: %s", err);

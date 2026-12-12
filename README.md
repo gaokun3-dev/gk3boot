@@ -389,7 +389,7 @@ id=<16位小写十六进制，不为全0>
 
 关机时撤销：不撤销的话，下一次按电源键外层直接启动这个条目，而不是它的默认项。规则同HAL的正常关机：`LoaderEntryOneShot`仍等于`LoaderEntrySelected`时删除它，否则不动。
 
-- 在执行端里关机（主菜单的Power off、Fastboot的`shutdown`（`powerdown`）命令、空闲关机）之前，`/init`调用`gk3-fastbootd --clear-oneshot`，两者的数据逐字节相同时删除。
+- 在执行端里关机（主菜单的Power off、Fastboot的`shutdown`（`powerdown`）命令、空闲关机）之前，`/init`调用`gk3-fastbootd --clear-oneshot`，两者的数据逐字节相同时删除。它5秒内没有结束时被`SIGALRM`结束，照常关机，以免uefisecapp的调用卡住时拖住关机（同HAL关机时的5秒）。
 - 第二级预置之后交接失败、在fail-open菜单里关机（选择关机、300秒无输入、没有GOP时60秒后）之前，第二级自己删除这次写下的值；它已被改写时不动，删除失败时记异常日志，照常关机。
 - 冷复位之前不撤销（fail-open菜单的"启动 Android"与"其他系统"、试启动版本标失败后）：复位后外层读到它就删除，重试与试启动标失败后要回到的正是这个条目。
 
@@ -441,7 +441,7 @@ id=<16位小写十六进制，不为全0>
 | `--wipe-data` | `0`=已擦除并清空BCB；`3`=免确认的条件不成立，需在界面二次确认（随后调用`--wipe-data --confirm`）；`4`=被VAB守卫拒绝；`5`=I/O错误或盘的唯一性校验失败 |
 | `--clear-bcb` | `0`=BCB已清空（写后读回）；`5`=同上 |
 | `--loader-menu` | `0`=已写入`LoaderConfigTimeoutOneShot=menu-force`；`5`=写不进去（stdout写明原因）。不碰盘 |
-| `--clear-oneshot` | `0`=`LoaderEntryOneShot`等于`LoaderEntrySelected`、已删除（unlink之后再确认不在），或不需要删除（没有`LoaderEntryOneShot`、没有`LoaderEntrySelected`、两者不同）；`5`=读不了或删不掉。`/init`在每次关机之前调用（§5.7），失败只记日志。不碰盘 |
+| `--clear-oneshot` | `0`=`LoaderEntryOneShot`等于`LoaderEntrySelected`、已删除（unlink之后再确认不在），或不需要删除（没有`LoaderEntryOneShot`、没有`LoaderEntrySelected`、两者不同）；`5`=读不了或删不掉；`142`=5秒内没有结束（uefisecapp的调用卡住），被`SIGALRM`结束。`/init`在每次关机之前调用（§5.7），失败只记日志，照常关机。不碰盘 |
 
 ### 6.3 主菜单
 
@@ -509,7 +509,7 @@ bash scripts/test-probe.sh
 # 第一级与第二级：QEMU端到端（缺省49个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
 bash scripts/test-boot.sh
 
-# gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各309项）
+# gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各310项）
 bash scripts/test-fastbootd.sh
 
 # fastboot.img：QEMU下的11个界面、USB枚举与按键场景

@@ -813,6 +813,15 @@ check "  OneShot 仍在，FS_IMMUTABLE_FL 已设回" imm_is "$ONE" i
 iflag clear "$ONE"; iflag clear "$SEL"; rm -f "$ONE" "$SEL"
 sub "$CL_A" --clear-oneshot --efivars="$W/no-efivars"
 check "efivarfs 不可用（目录不在）⇒ 等于没有 OneShot，退出码 0（得到 $RC）" test "$RC" = 0
+# 关机路径上读变量卡住时不能拖住关机：OneShot 换成没有写端的 FIFO，open 一直阻塞；5 秒后 alarm 结束进程。
+# timeout 30 只为没有 alarm 时测试不至于一直等下去（那时退出码是 124）
+mkfifo "$ONE"; putvar "$SEL" 0x6 gk3-android
+t0=$(date +%s)
+sub_as timeout 30 -- "$CL_A" --clear-oneshot --efivars="$EV"
+t1=$(date +%s)
+check "读 OneShot 卡住（没有写端的 FIFO）⇒ 5 秒后由 SIGALRM 结束，退出码 142（得到 $RC，用时 $((t1 - t0)) 秒）" \
+    sh -c "[ '$RC' = 142 ] && [ $((t1 - t0)) -ge 4 ] && [ $((t1 - t0)) -le 15 ]"
+rm -f "$ONE" "$SEL"
 sums "$W/a.img" "$MA" "$W/co1.json"
 check "--clear-oneshot 不碰盘：整盘一字节不变" same_except "$W/co0.json" "$W/co1.json" ''
 
