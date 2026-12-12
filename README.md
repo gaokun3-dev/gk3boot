@@ -261,7 +261,7 @@ id=<16位小写十六进制，不为全0>
 没有任何第二级可用时，第一级在ConOut上输出`gk3boot: no usable boot program under \EFI\gk3boot\`与每个候选的原因；一个版本都没有试过时另起一行`nothing to try: <N> version directories found, none usable; GK3 record <valid|invalid|unreadable>[; <gk3.s1why的各项>]`，说明是没有可用的版本目录（没有，或都按记录与登记排除了），而不是加载失败。第一级不写ESP日志，屏幕是唯一的诊断。然后：
 
 - 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`）时写`LoaderConfigTimeoutOneShot=menu-force`（属性`NV|BS|RT`，读回核对），10秒后冷复位：外层显示菜单、不倒计时，用户可以进入其他系统或安装器。
-- 否则关闭看门狗，60秒后关机。
+- 否则（没有bit1，或写入、读回失败）关闭看门狗，60秒后关机。变量没有写好时不复位：复位后外层会按默认项再次启动第一级。
 
 两种结局都不会形成无人值守的重启循环。
 
@@ -423,7 +423,7 @@ id=<16位小写十六进制，不为全0>
 | 退出码 | 触发条件 | `/init`的动作 |
 |---|---|---|
 | `0` | `fastboot reboot`；或`gk3.dispatch=1`时的`reboot-bootloader`/`reboot-fastboot`/`reboot-recovery`（守护进程已先写好对应的BCB） | 解绑UDC → `sync` → `reboot -f` |
-| `10` | `fastboot shutdown` / `powerdown` | 解绑UDC → `sync` → `poweroff -f` |
+| `10` | `fastboot shutdown` / `powerdown` | 解绑UDC → `efivarfs`已挂载时执行`gk3-fastbootd --clear-oneshot`（§5.7） → `sync` → `poweroff -f` |
 | `11` | `gk3.dispatch=0`时的`reboot-bootloader` / `reboot-fastboot` | 原地重启`gk3-fastbootd`并重新绑定UDC（软重新枚举），不写BCB |
 | `12` | `gk3.dispatch=0`时的`reboot-recovery` | 停止协议并切回主菜单 |
 | `1` / 其他 | 传输初始化失败或异常退出 | 自动拉起，60秒内连续失败3次则停止并在界面显示`STOPPED` |
@@ -503,7 +503,7 @@ bash scripts/test-probe.sh
 # 第一级与第二级：QEMU端到端（缺省48个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
 bash scripts/test-boot.sh
 
-# gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各278项）
+# gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各292项）
 bash scripts/test-fastbootd.sh
 
 # fastboot.img：QEMU下的11个界面、USB枚举与按键场景

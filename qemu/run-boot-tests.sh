@@ -1448,7 +1448,8 @@ EOF
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 1 --rec-flags 1 \
                 --rec-events 2 --rec-event migrated:-:1 --s2 state=failed --s2 left=0 --s2 trial=0.4.1 --s2 cur= \
                 --s2 req=00000000000000a1 || r=1
-            # 新 HAL 的收尾（via_s1 为假：不提交、不回收 0.4.1）：删登记文件；开机完成清 boot_streak
+            # 冒充新 HAL 的收尾（via_s1 为假，不提交）：删登记文件，开机完成清 boot_streak。新 HAL 还会删掉失败的 0.4.1
+            # 目录（规格 6.3 第 4 步 b），这里保留它，以核对第一级的扫描会跳过它
             $FX esp-rm "$d/disk.img" "$d/manifest.json" EFI/gk3boot/trial >/dev/null || r=1
             for k in 2 3; do
                 $FX misc-set "$d/disk.img" "$d/manifest.json" --streak 0 >/dev/null || r=1
