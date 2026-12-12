@@ -348,7 +348,7 @@ id=<16位小写十六进制，不为全0>
 1. **读取并校验`boot_x`**：从唯一定位的目标盘读取`boot_a`或`boot_b`，校验Android Boot Image Header v2，提取kernel、ramdisk、dtb，并按AOSP `mkbootimg`的规则对5个分段（`kernel`、`ramdisk`、`second`、v1起的`recovery_dtbo`、v2的`dtb`）逐段哈希`data || le32(size)`，计算SHA-1并与头部的`id[0..19]`比对。
 2. **安装DTB与initrd**：dtb拷贝至`EfiACPIReclaimMemory`并以`InstallConfigurationTable(&EfiDtbTableGuid, ...)`注册；在新句柄上安装`EFI_DEVICE_PATH_PROTOCOL`（`LINUX_EFI_INITRD_MEDIA_GUID`）与`EFI_LOAD_FILE2_PROTOCOL`，由内核EFI Stub回调读取initrd（启动Android时为`boot_x`的ramdisk，进执行端时为本版本目录的`fastboot.img`，第三方Recovery时为ESP上的那一份）。
 3. **拼接cmdline**：
-   - Android（`gk3_cmdline_android`）：以`boot_x`内置的cmdline为底，去掉冲突的键后追加`androidboot.slot_suffix=_<a|b> androidboot.bootloader=gk3boot-<版本> androidboot.gk3boot.event=<...> [androidboot.gk3boot.s1=<第一级版本> androidboot.gk3boot.dir=<版本目录>] [androidboot.gk3boot.trial=1] [androidboot.gk3boot.s1why=<原因>] androidboot.gk3boot.mode=<observe|action> [androidboot.gk3boot.streak=<N>] [androidboot.gk3boot.dispatch=1] [androidboot.serialno=<整机序列号>] [androidboot.force_normal_boot=1]`。`s1`、`dir`只在经第一级启动时出现，`trial`只在试启动时出现，`s1why`只在有`gk3.s1why`时出现。`boot_x`内置cmdline里的`androidboot.force_normal_boot`总是去掉，只在`boot_x`带recovery且不是进入recovery时追加（§5.2第6条）。
+   - Android（`gk3_cmdline_android`）：以`boot_x`内置的cmdline为底，去掉冲突的键后追加`androidboot.slot_suffix=_<a|b> androidboot.bootloader=gk3boot-<版本> androidboot.gk3boot.event=<...> [androidboot.gk3boot.s1=<第一级版本> androidboot.gk3boot.dir=<版本目录>] [androidboot.gk3boot.trial=1] [androidboot.gk3boot.s1why=<原因>] androidboot.gk3boot.mode=<observe|action> [androidboot.gk3boot.streak=<N>] [androidboot.gk3boot.dispatch=1] [androidboot.serialno=<整机序列号>] [androidboot.force_normal_boot=1] [drm_client_lib.active= quiet]`。`s1`、`dir`只在经第一级启动时出现，`trial`只在试启动时出现，`s1why`只在有`gk3.s1why`时出现。`boot_x`内置cmdline里的`androidboot.force_normal_boot`总是去掉，只在`boot_x`带recovery且不是进入recovery时追加（§5.2第6条）。`drm_client_lib.active=`（值留空）与`quiet`只在正常启动Android时追加，`boot_x`内置cmdline里已有的键照它的（§5.10）。
    - 执行端（`gk3_cmdline_fastboot`）：去掉`androidboot.*`与`init=`，追加`panic=10 gk3.mode=fastboot gk3.why=<...> gk3.slot=<a|b> gk3.bootver=<版本> gk3.disk=<misc的PARTUUID> gk3.esp=<ESP的PARTUUID> [gk3.dispatch=1] [gk3.fbtcp=1] [gk3.serialno=<整机序列号>]`。
    - 整机序列号：启动时从固件的SMBIOS表取（`core/src/smbios.c`），先Type 1再Type 3，取舍规则与`device/huawei/gaokun3/bin/gaokun3-serialno.sh`相同。init把`androidboot.serialno`转成`ro.boot.serialno`与`ro.serialno`，recovery不挂载vendor，也靠它得到序列号；执行端用`gk3.serialno`作USB序列号与`getvar serialno`。取不到可用的值时不传，执行端用缺省值`gaokun3`。
 4. **启动内核**：对kernel切片调用`LoadImage`（设备路径为含`GK3_PAYLOAD_GUID`的Vendor Media Device Path），把UTF-16LE的cmdline设为`LoadedImage->LoadOptions`，再`StartImage`。看门狗随内核EFI Stub调用`ExitBootServices`自动关闭。交接返回时fail-open。
@@ -410,6 +410,13 @@ id=<16位小写十六进制，不为全0>
 ### 5.9 ESP日志
 
 日志写入`EFI/gk3boot/log/boot-0.txt`至`boot-999.txt`（不覆盖旧文件，满1000个后只显示在屏幕上）。观察模式每次开机写一份；动作模式只在异常时写（回落、BCAB无效、BCB未消费、进执行端或recovery、fail-open等），之前的经过从内存缓冲一并写入。正常启动Android时动作模式对ESP零写入，屏幕上也不输出文字。
+
+### 5.10 开机画面
+
+目标是从按电源键到Android开机动画全程保持固件的开机Logo，屏幕上不出现文字。
+
+- **重画Logo**：第二级一开始就按ACPI BGRT在原位重画固件的开机Logo（`efi/boot/logo.c`；找表与解码在`core/src/bgrt.c`）：Logo以外的区域涂黑，Logo画在固件画它的位置（越出当前GOP模式时居中，比屏幕大就不画），外层菜单或文字因此换回固件的画面。本次运行画过菜单时，交给Android或recovery之前再画一次。RSDP、XSDT与每一张BGRT都先核对签名、长度与校验和；XSDT列出的BGRT逐张核对（版本1、类型BMP、没有旋转、图片以`BM`开头），用最后一张合格的：MateBook E Go先列平台静态表里标着旋转的一张，最后才是开机Logo驱动装的那一张。BMP只认不压缩的24与32位，每次读取都落在文件头给出的大小之内。没有可用的BGRT或没有GOP时什么都不画。日志只进文件（`logo:`开头），fail-open之后也不会把文字压在Logo上。第一级不画。
+- **内核不在屏幕上输出**：正常启动Android时cmdline追加`drm_client_lib.active=`与`quiet`。前者让内核不建任何DRM客户端，没有fbdev与fbcon，msm沿用固件画面（linux-patches的`msm.fw_handoff`）直到SurfaceFlinger第一次用显示；后者让内核的EFI stub不在固件控制台上打字。日志照样在dmesg里。recovery、第三方Recovery不追加（它们的界面是否依赖fbdev未确认），执行端有自己的cmdline、照常显示。
 
 ## 6. Fastboot与恢复执行端（`gk3-fastbootd`与`fastboot.img`）
 
