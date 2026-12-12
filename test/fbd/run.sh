@@ -56,8 +56,9 @@ cleanup() {
     for l in "${LOOPS[@]}"; do losetup -d "$l" 2>/dev/null; done
     # --clear-oneshot 的测试把 OneShot 自身 bind mount 过：中途退出时先卸掉，否则下一次 rm -rf "$W" 报 EBUSY
     for f in "$W/efivars"/*; do mountpoint -q "$f" 2>/dev/null && umount "$f"; done
-    # 子命令的测试给变量文件置过 FS_IMMUTABLE_FL：去掉，下一次 rm -rf "$W" 才删得掉（中途退出时也一样）
-    for f in "$W/efivars" "$W/efivars"/*; do [ -e "$f" ] && iflag clear "$f" 2>/dev/null; done
+    # 子命令的测试给变量文件置过 FS_IMMUTABLE_FL：去掉，下一次 rm -rf "$W" 才删得掉（中途退出时也一样）。只看普通文件与
+    # 目录：在 --clear-oneshot 的 FIFO 一项中途退出时 OneShot 是没有写端的 FIFO，iflag 以只读方式打开它会一直阻塞
+    for f in "$W/efivars" "$W/efivars"/*; do { [ -f "$f" ] || [ -d "$f" ]; } && iflag clear "$f" 2>/dev/null; done
 }
 trap cleanup EXIT
 
