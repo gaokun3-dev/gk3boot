@@ -54,6 +54,8 @@ imm_is() { [ "$(iflag get "$1" 2>/dev/null)" = "$2" ]; }   # imm_is <路径> i|-
 cleanup() {
     stop_daemon
     for l in "${LOOPS[@]}"; do losetup -d "$l" 2>/dev/null; done
+    # --clear-oneshot 的测试把 OneShot 自身 bind mount 过：中途退出时先卸掉，否则下一次 rm -rf "$W" 报 EBUSY
+    for f in "$W/efivars"/*; do mountpoint -q "$f" 2>/dev/null && umount "$f"; done
     # 子命令的测试给变量文件置过 FS_IMMUTABLE_FL：去掉，下一次 rm -rf "$W" 才删得掉（中途退出时也一样）
     for f in "$W/efivars" "$W/efivars"/*; do [ -e "$f" ] && iflag clear "$f" 2>/dev/null; done
 }
@@ -798,11 +800,15 @@ putvar "$ONE" 0x7 gk3-android; iflag set "$ONE"
 sub_as setpriv --bounding-set=-linux_immutable --inh-caps=-linux_immutable -- "$CL_A" --clear-oneshot --efivars="$EV"
 check "没有 CAP_LINUX_IMMUTABLE（清不掉这一位）⇒ 不删，退出码 5（得到 $RC）" test "$RC" = 5
 check "  OneShot 仍在，仍带 FS_IMMUTABLE_FL" imm_is "$ONE" i
-chmod 0555 "$EV"
-sub_as setpriv --bounding-set=-dac_override --inh-caps=-dac_override -- "$CL_A" --clear-oneshot --efivars="$EV"
-chmod 0755 "$EV"
-check "清掉这一位之后 unlink 失败（目录 0555，没有 CAP_DAC_OVERRIDE）⇒ 退出码 5（得到 $RC）" test "$RC" = 5
-check "  失败在清位之后：unlink 报 EACCES（还带这一位时是 EPERM）" grep -qF "unlink $ONE: Permission denied" "$W/sublog"
+# 清位之后 unlink 失败：把 OneShot 自身 bind mount 到自己上。内核删除文件时先在 may_delete 里查目录权限，再查这一位
+# （带着它报 EPERM），之后 vfs_unlink 才查挂载点（EBUSY），所以报 EBUSY 说明这一位已经清掉。目录 0555 区分不了先后：
+# 目录权限查在这一位之前，不论是否已清位都报 EACCES。bind mount 的根就是这个文件，经路径清位、设回的都是同一个 inode，
+# umount 之后仍能读到设回的这一位
+mount --bind "$ONE" "$ONE"
+sub "$CL_A" --clear-oneshot --efivars="$EV"
+check "清掉这一位之后 unlink 失败（OneShot 自身 bind mount）⇒ 退出码 5（得到 $RC）" test "$RC" = 5
+check "  失败在清位之后：unlink 报 EBUSY（还带这一位时是 EPERM）" grep -qF "unlink $ONE: Device or resource busy" "$W/sublog"
+umount "$ONE"
 check "  OneShot 仍在，FS_IMMUTABLE_FL 已设回" imm_is "$ONE" i
 iflag clear "$ONE"; iflag clear "$SEL"; rm -f "$ONE" "$SEL"
 sub "$CL_A" --clear-oneshot --efivars="$W/no-efivars"
