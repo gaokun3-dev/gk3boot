@@ -41,10 +41,11 @@
  * 当时可用的项（"启动 Android" = 冷复位重试）。菜单连续 300 秒没有输入就关机；没有 GOP 时 60 秒后关机。除了用户选的项，
  * 不冷复位、不返回外层：返回或复位都会让外层再次启动我们，形成无人值守的重启循环。
  *
- * 预置 LoaderEntryOneShot（规格 P6）：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单里
- * "启动 Android"冷复位之前，以及试启动版本发现 boot_x 内容损坏、标失败后冷复位之前（规格 8.7），把它写成外层这次开机
- * 写下的 LoaderEntrySelected，从那里重启仍回到这个条目，不进外层的默认项。
- * 专用条目（带 gk3.action / gk3.initrd）不写：那个 ID 就是专用条目自己。预置之后交接失败、在 fail-open 菜单里关机时
+ * 预置 LoaderEntryOneShot（规格 P6、9.2）：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单里
+ * "启动 Android"冷复位之前，试启动版本发现 boot_x 内容损坏、标失败后冷复位之前（规格 8.7），以及动作模式下还在验证的
+ * 开机（第一级的试启动、扣了 tries 的槽）一开始，把它写成外层这次开机写下的 LoaderEntrySelected，从那里重启或中途
+ * 崩溃仍回到这个条目，不进外层的默认项；还在验证的开机由 HAL 在开机完成时删除。
+ * 专用条目（带 gk3.action / gk3.initrd）不写：那个 ID 就是专用条目自己。预置之后在启动菜单或 fail-open 菜单里关机时
  * （含 300 秒无输入、没有 GOP），关机之前撤销（undo_oneshot）：否则下一次按电源键外层直接启动这个条目，而不是它的默认项。
  *
  * LoadOptions（条目的 options 行，空格分隔；第一级原样转交）：
@@ -1074,9 +1075,9 @@ static unsigned menu_items(void)
     return items;
 }
 
-/* 关机之前撤销这次运行预置的 LoaderEntryOneShot（规格 P6、8.6）：预置之后交接失败、在 fail-open 菜单里关机（含 300 秒
- * 无输入、没有 GOP 时 60 秒后）时它还留着，下一次按电源键外层就直接启动这个条目，而不是它的默认项。仍是这次写下的值
- * （= LoaderEntrySelected）才删，否则是别人写的，不动；规则同执行端的 --clear-oneshot 与 HAL 的正常关机。删不掉只记
+/* 关机之前撤销这次运行预置的 LoaderEntryOneShot（规格 P6、8.6）：预置之后（含还在验证的开机一开始写的那一份）在启动
+ * 菜单或 fail-open 菜单里关机（含 300 秒无输入、没有 GOP 时 60 秒后）时它还留着，下一次按电源键外层就直接启动这个条目，而不是它的默认项。仍是这次写下的值
+ * （= LoaderEntrySelected）才删，否则是别人写的，不动；规则同执行端的 --clear-oneshot。删不掉只记
  * 异常，照常关机。冷复位（"启动 Android"、"其他系统"、试启动标失败后）不撤销：复位后外层读到它就删除，重试与试启动
  * 标失败后要回到的正是这个条目。 */
 static void undo_oneshot(void)
@@ -1233,8 +1234,8 @@ static void check_boot(uint8_t *copy, uint8_t merge, gk3_sel *s)
             fail_open("boot", "%s (trial version, but the GK3 record holds no pending trial to mark failed)", e);
         if (rec_write("trial-failed"))
             fail_open("boot", "%s (trial version, and marking the trial failed could not be written)", e);
-        /* 外层这次开机读 OneShot 时已把它删了（HAL 预置的那一份）：不预置的话复位后外层启动它的默认项，默认项是
-         * 别的系统时，Android 要等用户手动选择才会由当前版本重新判断（规格 8.7、P6） */
+        /* 这次开机外层读到 OneShot 时已把它删了（这次可能就是按它进来的）：不预置的话复位后外层启动它的默认项，默认项
+         * 是别的系统时，Android 要等用户手动选择才会由当前版本重新判断（规格 8.7、P6） */
         preset_oneshot("the restart");
         gk3_logf("gk3boot.result=trial-failed t=%llu ms; ResetSystem(EfiResetCold)\n", MS());
         gk3_log_close(&g_log);
@@ -1570,10 +1571,13 @@ static void step_misc(void)
                           s.tries_after, g_bcab_dirty ? ", the other slot marked unbootable" : "", gk3_strerror(e),
                           gk3_efi_strerror(disk.ctx.last_err));
             hex_str(back, 32, hx, sizeof(hx));
-            if (s.decremented)
+            if (s.decremented) {
                 gk3_logf("misc: wrote +0x800: _%c tries %u -> %u%s (read back OK, crc OK; bcab %s)\n", 'a' + s.slot,
                          s.tries_before, s.tries_after, g_bcab_dirty ? ", the other slot marked unbootable" : "", hx);
-            else
+                /* 规格 9.2：扣了 tries，这一槽还在验证。从这里到 Android 开机完成之间的崩溃、看门狗复位、断电，外层都要
+                 * 回到这个条目继续扣、回落；扣完立即写，交接与内核早期的失败也算在内。开机完成时由 HAL 删除 */
+                preset_oneshot("the rest of this boot (the slot is still being verified)");
+            } else
                 gk3_logf("misc: wrote +0x800: _%c marked unbootable (read back OK, crc OK; bcab %s)\n",
                          'a' + (s.slot ^ 1), hx);
             if (s.decremented && !s.tries_after)
@@ -1642,14 +1646,16 @@ static void step_cmdline(void)
 
 /* ------------------------------------------------------------------ 5. 交接与 fail-open 菜单 */
 
-/* 规格 P6：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单的"启动 Android"冷复位之前，以及
- * 试启动版本发现 boot_x 内容损坏后冷复位之前（check_boot，规格 8.7），把 LoaderEntryOneShot 写成外层这次开机写下的
- * LoaderEntrySelected（只用标准变量与外层自己给的 ID）。从那里重启仍回到这个条目，不进外层的默认项（可能是别的系统，
- * 例如恢复出厂设置之后）。外层读到 OneShot 就删，所以每次都写。
+/* 规格 P6：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单的"启动 Android"冷复位之前，
+ * 试启动版本发现 boot_x 内容损坏后冷复位之前（check_boot，规格 8.7），以及动作模式下还在验证的开机（规格 9.2：第一级
+ * 的试启动，选项解析完就写；扣了选中槽的 tries，写完 BCAB 就写；开机完成时由 HAL 删除），把 LoaderEntryOneShot 写成
+ * 外层这次开机写下的 LoaderEntrySelected（只用标准变量与外层自己给的 ID）。从那里重启仍回到这个条目，不进外层的默认项
+ * （可能是别的系统，例如恢复出厂设置之后）。外层读到 OneShot 就删，所以每次开机都要写；同一次运行里已经写过、值还在
+ * 时不再写（省一次 NV 写入）。
  * 不写的情况（只记日志）：专用条目（它的 ID 就是专用条目自己，从执行端重启会再进执行端）；外层的 LoaderFeatures 没有
  * ENTRY_ONESHOT（不会消费它，写了就一直留着）；没有 LoaderEntrySelected，或它不是 ASCII（gk3_bli_get 把非 ASCII 记成
- * '?'，照写就成了另一个 ID）。写不进去只记异常，照常交接 / 复位。观察模式同样写：观察模式走到这里的只有用户在
- * fail-open 菜单里选的项（规格 8.6）。写下的值记在 g_oneshot：交接失败后在 fail-open 菜单里关机时由 undo_oneshot 撤销。 */
+ * '?'，照写就成了另一个 ID）。写不进去只记异常，照常交接 / 复位。观察模式只在用户从 fail-open 菜单里选了项时写
+ * （规格 8.6）。写下的值记在 g_oneshot：在 gk3boot 的菜单或 fail-open 菜单里关机时由 undo_oneshot 撤销。 */
 static void preset_oneshot(const char *before)
 {
     static char sel[96];
@@ -1673,6 +1679,16 @@ static void preset_oneshot(const char *before)
         gk3_logf("oneshot: LoaderEntryOneShot not written before %s: LoaderEntrySelected %s\n", before,
                  EFI_ERROR(st) ? gk3_efi_strerror(st) : !sel[0] ? "is empty" : "is not plain ASCII");
         return;
+    }
+    if (g_oneshot[0] && !str_cmp(g_oneshot, sel)) {
+        /* 这次运行已经写过（还在验证的开机一开始就写了）：值还在就不再写，省一次 NV 写入 */
+        static char cur[96];
+        st = gk3_bli_get(u"LoaderEntryOneShot", cur, sizeof(cur));
+        if (!EFI_ERROR(st) && !str_cmp(cur, sel)) {
+            gk3_logf("oneshot: LoaderEntryOneShot=%s (LoaderEntrySelected) already written in this run, not written "
+                     "again before %s\n", sel, before);
+            return;
+        }
     }
     gk3_memcpy(g_oneshot, sel, sizeof(g_oneshot));     /* 写之前就记下：SetVariable 生效、读回失败时值也可能已经写进去 */
     st = gk3_bli_set(u"LoaderEntryOneShot", sel);
@@ -1736,8 +1752,8 @@ static void __attribute__((noreturn)) boot_selected(void)
         gk3_logf("gk3boot: booting boot_%c%s via H2 (t=%llu ms)\n", 'a' + g_slot, g_recovery ? " (recovery)" : "",
                  MS());
     }
-    if (g_menu_drawn)
-        gk3_logo_draw("after the menu");      /* 菜单选定后清成了黑屏（规格 8.12） */
+    if (g_menu_drawn && !opt.observe)
+        gk3_logo_draw("after the menu");      /* 菜单选定后清成了黑屏（规格 8.12）；fail-open 菜单选定时已关掉屏幕输出 */
     EFI_STATUS r = gk3_linux_boot(&L, pre_start, &stage);
     /* 只有失败才回到这里 */
     fail_open("handoff", "%s: %s", stage, gk3_efi_strerror(r));
@@ -1781,6 +1797,10 @@ static void __attribute__((noreturn)) failopen_menu(const char *why)
             if (e == GK3_MENU_IDLE)
                 power_off("fail-open: no input for 300 s");
             gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
+            /* 选定之后到交接之前不再往屏幕上打字（规格 8.12，交接前重画 Logo）；再失败时 fail_open 重新打开。观察模式照旧
+             * 上屏幕 */
+            if (!opt.observe)
+                gk3_lg.screen = false;
             gk3_logf("fail-open: picked %s\n", gk3_pick_name(p));
         }
         switch (p) {
@@ -1859,7 +1879,13 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     gk3_log_init(LOG_CAP);
     gk3_lg.screen = false;      /* 模式定下来之前先不上屏幕（动作模式整个正常路径都不上） */
     step_header();
-    gk3_logo_draw("at start");  /* 规格 8.12：外层的菜单或文字换回固件的开机 Logo，一直留到 Android 的开机动画 */
+    if (!opt.observe && s1.via && s1.trial)
+        /* 规格 9.2：试启动版本自己卡死（看门狗复位）、复位，或交给的 Android 在开机完成之前崩溃，外层都要回到这个条目，
+         * 第一级才会扣次数、用完后回退。尽早写（画 Logo 之前）：之前还没覆盖到的只有第一级 StartImage 到这里的一段。
+         * 开机完成时由 HAL 删除 */
+        preset_oneshot("the rest of this boot (trial version)");
+    if (!opt.observe)           /* 观察模式在屏幕上打诊断文字，不画 */
+        gk3_logo_draw("at start");  /* 规格 8.12：外层的菜单或文字换回固件的开机 Logo，一直留到 Android 的开机动画 */
     g_menu = menu_wanted();     /* 规格 8.2：step_header 之后、step_serial 之前 */
     step_serial();
     step_disk();

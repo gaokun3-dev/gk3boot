@@ -339,7 +339,7 @@ id=<16位小写十六进制，不为全0>
 
 - **内容错误**（头解析失败、头版本不是2、`total_size`不合理、SHA-1(id)不符、内核不是PE、没有ramdisk、FDT无效）：记`boot_corrupt`事件，在BCAB里把该槽标为不可启动（`SetSlotAsUnbootable`），重新选槽（可能得到另一槽、`noslot`或`merging`），即使没有扣`tries`也写BCAB。另一槽也是内容错误时同样标记，结果为`noslot`。
 - **读取错误**（GPT里没有`boot_x`、分配内存失败、I/O错误）：可能只是这一次的故障，不写BCAB、不换槽，fail-open。标记是持久的，误标会把完好的槽永久换成另一槽，而另一槽可能是更旧的Android。
-- 试启动版本（`gk3.trial=1`）发现内容错误时不写BCAB：把试启动标为失败（aux 7），预置`LoaderEntryOneShot`（§5.7）后冷复位，由第一级改加载当前版本、按同样的规则判断。新第二级的判断若有误，回到当前版本也撤不回BCAB里的标记。外层在这次开机读到HAL预置的`LoaderEntryOneShot`时已经删除了它，不再预置的话，复位后外层启动自己的默认项；默认项是别的系统时，Android要等用户手动选择。
+- 试启动版本（`gk3.trial=1`）发现内容错误时不写BCAB：把试启动标为失败（aux 7），预置`LoaderEntryOneShot`（§5.7）后冷复位，由第一级改加载当前版本、按同样的规则判断。新第二级的判断若有误，回到当前版本也撤不回BCAB里的标记。这次开机外层读到`LoaderEntryOneShot`时已经删除了它（这次可能就是按它进来的），不再预置的话，复位后外层启动自己的默认项；默认项是别的系统时，Android要等用户手动选择。
 
 观察模式只记"会怎么做"。
 
@@ -383,11 +383,11 @@ id=<16位小写十六进制，不为全0>
 
 ### 5.7 预置`LoaderEntryOneShot`
 
-交给`boot_x`里的recovery、执行端、第三方Recovery之前，fail-open菜单里"启动 Android"冷复位之前，以及试启动版本发现`boot_x`内容损坏、标失败后冷复位之前（§5.3），第二级把`LoaderEntryOneShot`写成外层这次开机写下的`LoaderEntrySelected`（属性`NV|BS|RT`，写后读回），从那里重启（例如恢复出厂设置之后）仍回到这个条目，不会进入外层的默认项。外层读到`LoaderEntryOneShot`就删除它，所以每次交接之前都写。
+交给`boot_x`里的recovery、执行端、第三方Recovery之前，fail-open菜单里"启动 Android"冷复位之前，试启动版本发现`boot_x`内容损坏、标失败后冷复位之前（§5.3），以及动作模式下还在验证的开机（第一级的试启动`gk3.trial=1`，选项解析完、画Logo之前就写；这次扣了选中槽的`tries`，即新槽还没有标记成功，写完BCAB就写），第二级把`LoaderEntryOneShot`写成外层这次开机写下的`LoaderEntrySelected`（属性`NV|BS|RT`，写后读回），从那里重启（例如恢复出厂设置之后）或中途崩溃仍回到这个条目，不会进入外层的默认项。外层读到`LoaderEntryOneShot`就删除它，所以每次开机都要写；同一次运行里已经写过、值还在时不再写。
 
-不写的情况（只记日志）：外层的`LoaderFeatures`没有bit3（`ENTRY_ONESHOT`）；没有`LoaderEntrySelected`或它不是ASCII；条目是专用条目（带`gk3.action`或`gk3.initrd`）：它的ID就是专用条目自己，从执行端重启会再次进入执行端。写不进去时记异常日志，照常交接。正常启动Android时不预置：Android里的重启由HAL在开机时预置。
+不写的情况（只记日志）：外层的`LoaderFeatures`没有bit3（`ENTRY_ONESHOT`）；没有`LoaderEntrySelected`或它不是ASCII；条目是专用条目（带`gk3.action`或`gk3.initrd`）：它的ID就是专用条目自己，从执行端重启会再次进入执行端。写不进去时记异常日志，照常交接。已经验证过的正常启动不预置：Android里的普通重启进外层的默认项，只有必须交给gk3boot的重启（misc里有待执行的BCB、新槽验证中、OTA装好等着启动）由HAL在关机钩子里写；还在验证的开机预置的值由HAL在开机完成时删除（值仍等于`LoaderEntrySelected`、且下一次重启不必交给gk3boot时；与关机钩子在misc的`flock`下串行），所以开机过程中崩溃时外层回到这里扣次数、回落，开机完成之后的重启照常进外层的默认项。在启动菜单或fail-open菜单里关机时，撤销这次运行写下的值。已知限制：试启动版本在解析完选项之前就卡死或复位（第一级`StartImage`到这里的一段）时，外层仍启动它的默认项。
 
-关机时撤销：不撤销的话，下一次按电源键外层直接启动这个条目，而不是它的默认项。规则同HAL的正常关机：`LoaderEntryOneShot`仍等于`LoaderEntrySelected`时删除它，否则不动。
+关机时撤销：不撤销的话，下一次按电源键外层直接启动这个条目，而不是它的默认项。`LoaderEntryOneShot`仍等于`LoaderEntrySelected`时删除它，否则不动。
 
 - 在执行端里关机（主菜单的Power off、Fastboot的`shutdown`（`powerdown`）命令、空闲关机）之前，`/init`调用`gk3-fastbootd --clear-oneshot`，两者的数据逐字节相同时删除。它开头调用`alarm(5)`，5秒内没有结束时由`SIGALRM`结束，`/init`记下退出码142后照常关机（同HAL关机时的`alarm(5)`）。`SIGALRM`只在进程处于可中断的等待中（例如等待efivarfs的锁）或返回用户态时生效：uefisecapp的调用本身卡住时，进程处于不可中断的等待中，`SIGALRM`无法结束它，`/init`会一直等待；调用较慢、超过5秒才完成时，进程在系统调用返回时才结束，这时`LoaderEntryOneShot`可能已删除。
 - 第二级预置之后交接失败、在fail-open菜单里关机（选择关机、300秒无输入、没有GOP时60秒后）之前，第二级自己删除这次写下的值；它已被改写时不动，删除失败时记异常日志，照常关机。
@@ -415,7 +415,7 @@ id=<16位小写十六进制，不为全0>
 
 目标是从按电源键到Android开机动画全程保持固件的开机Logo，屏幕上不出现文字。
 
-- **重画Logo**：第二级一开始就按ACPI BGRT在原位重画固件的开机Logo（`efi/boot/logo.c`；找表与解码在`core/src/bgrt.c`）：Logo以外的区域涂黑，Logo画在固件画它的位置（越出当前GOP模式时居中，比屏幕大就不画），外层菜单或文字因此换回固件的画面。本次运行画过菜单时，交给Android或recovery之前再画一次。RSDP、XSDT与每一张BGRT都先核对签名、长度与校验和；XSDT列出的BGRT逐张核对（版本1、类型BMP、没有旋转、图片以`BM`开头），用最后一张合格的：MateBook E Go先列平台静态表里标着旋转的一张，最后才是开机Logo驱动装的那一张。BMP只认不压缩的24与32位，每次读取都落在文件头给出的大小之内。没有可用的BGRT或没有GOP时什么都不画。日志只进文件（`logo:`开头），fail-open之后也不会把文字压在Logo上。第一级不画。
+- **重画Logo**：第二级一开始就按ACPI BGRT在原位重画固件的开机Logo（`efi/boot/logo.c`；找表与解码在`core/src/bgrt.c`）：Logo以外的区域涂黑，Logo画在固件画它的位置（越出当前GOP模式时居中，比屏幕大就不画），外层菜单或文字因此换回固件的画面。本次运行画过菜单时，交给Android或recovery之前再画一次。RSDP、XSDT与每一张BGRT都先核对签名、长度与校验和；XSDT列出的BGRT逐张核对（版本1、类型BMP、没有旋转、图片以`BM`开头），用最后一张合格的：MateBook E Go先列平台静态表里标着旋转的一张，最后才是开机Logo驱动装的那一张。BMP只认不压缩的24与32位，每次读取都落在文件头给出的大小之内。没有可用的BGRT或没有GOP时什么都不画。日志只进文件（`logo:`开头）；动作模式下fail-open菜单选定之后、交接之前不再往屏幕上打字（再失败时重新打开）。第一级不画，观察模式（`gk3.observe=1`）也不画：它在屏幕上打诊断文字。
 - **内核不在屏幕上输出**：正常启动Android时cmdline追加`drm_client_lib.active=`与`quiet`。前者让内核不建任何DRM客户端，没有fbdev与fbcon，msm沿用固件画面（linux-patches的`msm.fw_handoff`）直到SurfaceFlinger第一次用显示；后者让内核的EFI stub不在固件控制台上打字。日志照样在dmesg里。recovery、第三方Recovery不追加（它们的界面是否依赖fbdev未确认），执行端有自己的cmdline、照常显示。
 
 ## 6. Fastboot与恢复执行端（`gk3-fastbootd`与`fastboot.img`）
@@ -482,7 +482,7 @@ id=<16位小写十六进制，不为全0>
 
 | 组件 | 路径 | 与本仓库的关系 |
 |---|---|---|
-| `boot_control` HAL扩展 | `device/huawei/gaokun3/boot_control/` | 开机完成后清零`boot_streak`、取出未通知的事件；按§4.5提交或作废试启动、改写指针文件、删除登记文件、回收版本目录，并完成从0.3.0布局迁移后的清理；开机时预置`LoaderEntryOneShot=LoaderEntrySelected`，正常关机时删除它；导出外层的条目与默认项，处理系统设置发来的"重启到引导菜单"、"重启到指定的系统"与"默认系统"请求 |
+| `boot_control` HAL扩展 | `device/huawei/gaokun3/boot_control/` | 开机完成后清零`boot_streak`、取出未通知的事件；按§4.5提交或作废试启动、改写指针文件、删除登记文件、回收版本目录，并完成从0.3.0布局迁移后的清理；开机完成时删除第二级为还在验证的开机预置的`LoaderEntryOneShot`，必须交给gk3boot的重启（BCB待执行、新槽验证中或等着启动）在关机钩子里写它；导出外层的条目与默认项，处理系统设置发来的"重启到引导菜单"、"重启到指定的系统"与"默认系统"请求 |
 | OTA postinstall | `device/huawei/gaokun3/bin/gaokun3-ota-postinstall.sh` | 把ROM自带的版本写入`EFI/gk3boot/<版本>/`并写登记文件；从0.3.0布局迁移时另写第一级、`gk3-android.conf`、指针文件并改写旧入口条目（§2.3） |
 | 安装器 | [installer](https://github.com/gaokun3-dev/installer) | 写入外层、第一级、单一条目、安装器锁定的版本目录与指针文件，用`gk3_misc_build_install`初始化`misc` |
 

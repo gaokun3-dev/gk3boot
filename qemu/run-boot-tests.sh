@@ -51,7 +51,7 @@
 #   boot-corrupt-trial   试启动版本遇到 boot_a 内容损坏 → 不写 BCAB，标试启动失败（aux 7），预置 OneShot 后冷复位 →
 #                        第一级加载当前版本 → 它标 _a 不可启动、启动 _b（同一次 QEMU 里两次开机）
 #   boot-corrupt-trial-default  同上，但外层的默认项是 Windows（LoaderEntryDefault=auto-windows，ESP 上有假的 bootmgfw.efi），
-#                        第一次开机经 HAL 预置的 OneShot 进来：复位之前不预置 OneShot 的话，第二次开机进的是 Windows
+#                        第一次开机经 HAL 关机钩子写的 OneShot 进来（OTA 装好后的重启）：试启动版本不预置 OneShot 的话，第二次开机进的是 Windows
 #
 # recovery放在boot里（BOARD_USES_RECOVERY_AS_BOOT）：boot_a的ramdisk多出first_stage_ramdisk/与system/bin/recovery：
 #   rab-normal       动作模式、BCB空 → 正常启动，cmdline最后多一项androidboot.force_normal_boot=1；首跑迁移那一次留一份日志
@@ -101,7 +101,9 @@
 # 第二级记一条 note（规格 5.5 的 gk3.ver），观察模式的日志里照样有，不算错误。
 #   s1-cur              记录有当前版本 → 加载它（指针文件指着别的版本也不用）→ 动作模式启动 Android；版本块不变
 #   s1-options          测试条目带 gk3.slot=b 与伪造的 gk3.trial=1 → 原样转交 gk3.slot=b，伪造的键被去掉
-#   s1-trial-ok         登记文件 → 采纳、left 3→2、记录写回 → 试启动版本（gk3.trial=1）
+#   s1-trial-ok         登记文件 → 采纳、left 3→2、记录写回 → 试启动版本（gk3.trial=1）；观察模式不写 OneShot
+#   s1-trial-action     同上但是动作模式：试启动版本选项解析完就预置 LoaderEntryOneShot = LoaderEntrySelected，只写一次
+#                       （规格 9.2：试启动版本自己卡死、复位或 Android 中途崩溃都回到这里；开机完成时由 HAL 删除）
 #   s1-trial-repeat     同一 id 已采纳 → 不重新采纳，只扣次数 2→1
 #   s1-trial-same       登记版本 = 当前版本 → 只记 id、不试启动
 #   s1-trial-return     试启动版本立即返回 → 同一次开机标失败（事件 15 aux 3）、改加载当前版本（gk3.s1why=trial_returned）
@@ -126,7 +128,7 @@
 # Visor 的图形菜单不往串口打字，菜单出没出来看它写在 ESP 上的 \EFI\visor\boot.log（qemu/check_visor.py）：
 #   visor-boot        boot.conf (b)（只有 Android，autoboot=1）→ gk3-android → 第一级 → 第二级 → Android，不出菜单；
 #                     #2 版本目录里换成打印 LoaderEntrySelected 的假程序：Visor 给的条目 ID 是 gk3-android
-#   visor-oneshot     boot.conf (a)（有 Windows，autoboot=0）、默认项设成 Windows，HAL 预置了 OneShot=gk3-android → 不出菜单
+#   visor-oneshot     boot.conf (a)（有 Windows，autoboot=0）、默认项设成 Windows，HAL 关机钩子写了 OneShot=gk3-android → 不出菜单
 #                     启动 Android；试启动版本遇到 boot_a 内容损坏 → 预置 OneShot、复位 → 仍不出菜单启动 gk3-android →
 #                     当前版本标 _a 不可启动、启动 _b；Windows 一次也没启动
 #   visor-menu-force  boot.conf (a)，没有任何版本目录 → 第一级写 LoaderConfigTimeoutOneShot=menu-force → 复位 →
@@ -152,7 +154,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           rab-normal rab-recovery
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fox menu-fox-absent failopen-menu failopen-trial
           failopen-keys failopen-handoff
-          s1-cur s1-options s1-trial-ok s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
+          s1-cur s1-options s1-trial-ok s1-trial-action s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
           s1-trial-missing s1-trial-nowrite s1-nowrite-failed s1-failed-adopt s1-norecord-pointer s1-norecord-scan
           s1-record-newer s1-none
           legacy-migrate legacy-trial-reset legacy-trial-reset-scan)
@@ -452,13 +454,18 @@ ct_check() {
         grep -q '^load_options: \".*gk3.ver=0.4.1 gk3.trial=1\"\$' '$d/log-1a.txt' &&
         grep -q '^note: boot_a content error (boot_a: SHA1(id) MISMATCH: .*) seen by the trial version 0.4.1: BCAB NOT written; marking the trial failed (aux 7) and restarting' '$d/log-1a.txt' &&
         grep -q '^gk3boot.result=trial-failed ' '$d/log-1a.txt' && ! grep -q '^misc: wrote' '$d/log-1a.txt'" || r=1
-    t "  复位之前预置 LoaderEntryOneShot = LoaderEntrySelected = $id（规格 8.7、P6）" python3 - "$d/log-1a.txt" "$id" <<'EOF'
+    t "  一开始就预置 LoaderEntryOneShot = LoaderEntrySelected = $id（试启动，规格 9.2）；复位之前值还在，不再写（规格 8.7、P6）" \
+        python3 - "$d/log-1a.txt" "$id" <<'EOF'
 import sys
 L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+e = L.index("oneshot: LoaderEntryOneShot=%s (LoaderEntrySelected) written before the rest of this boot (trial version) "
+            "(read back OK)" % sys.argv[2])
 a = next(i for i, x in enumerate(L) if x.startswith("note: boot_a content error ") and "seen by the trial version" in x)
-b = L.index("oneshot: LoaderEntryOneShot=%s (LoaderEntrySelected) written before the restart (read back OK)" % sys.argv[2])
+b = L.index("oneshot: LoaderEntryOneShot=%s (LoaderEntrySelected) already written in this run, not written again before "
+            "the restart" % sys.argv[2])
 c = next(i for i, x in enumerate(L) if x.startswith("gk3boot.result=trial-failed "))
-assert a < b < c, (a, b, c)
+assert e < a < b < c, (e, a, b, c)
+assert sum(x.startswith("oneshot: ") for x in L) == 2, "only the two oneshot lines"
 EOF
     [ $? = 0 ] || r=1
     s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode action --streak 1 \
@@ -603,9 +610,14 @@ for s in "${SCEN[@]}"; do
                 C=(--kind linux --bootimg "$P/linux-b.img" --slot b --event none --streak $k
                    --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK")
                 # 第 1 次：首跑迁移（留一份日志）；之后正常路径不写 ESP
-                if [ $k = 1 ]; then C+=(--log-has '^dispatch: action=migrate '); else C+=(--no-log); fi
+                if [ $k = 1 ]; then
+                    C+=(--log-has '^dispatch: action=migrate '
+                        --log-has '^oneshot: LoaderEntryOneShot=gk3-s1test\.conf \(LoaderEntrySelected\) written before the rest of this boot \(the slot is still being verified\) \(read back OK\)$')
+                else C+=(--no-log); fi
                 M=(--bcab "a=14/1/ok b=15/$((3 - k))" --rec-streak $k --rec-flags 1 --rec-events 1 --s2 last=2)
-                act_run "$s" "$d" $k || r=1
+                # 扣了 tries（_b 还在验证）：写完 BCAB 就预置 OneShot = LoaderEntrySelected（规格 9.2），中途崩溃
+                # 或重启都回到这里；下一次开机 systemd-boot 读到就删
+                act_run "$s" "$d" $k gk3-s1test.conf || r=1
             done
             C=(--kind linux --bootimg "$P/linux-a.img" --slot a --event fallback --streak 4
                --decision "boot slot=_a active=_b fallback=1"
@@ -870,7 +882,7 @@ EOF
         say "  第一级加载当前版本 → 它标 _a 不可启动、启动 _b"
         win=()
         [ "$s" = boot-corrupt-trial-default ] && win=(--windows) && \
-            say "  外层的默认项是 Windows（LoaderEntryDefault=auto-windows），第一次开机经 HAL 预置的 OneShot 进来"
+            say "  外层的默认项是 Windows（LoaderEntryDefault=auto-windows），第一次开机经 HAL 关机钩子写的 OneShot 进来"
         s1fresh "$d" "" "${win[@]}" --s2-dir 0.4.1=real --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --misc "$P/misc-both-ok.bin" --corrupt-a && \
             $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-trial 0.4.1 --s2-state pending --s2-left 3 --s2-slot a \
@@ -1086,16 +1098,21 @@ EOF
                 grep -q '^gk3boot.result=fail-open stage=decision dir=0.4.1 trial=1 ' "$d/serial-1.txt" || r=1
             t "  标试启动失败（aux 4）并写回" \
                 grep -q '^fail-open: trial version 0.4.1 marked failed (event s2_trial_failed, aux 4)' "$d/serial-1.txt" || r=1
-            t "  fail-open 菜单：menupick=android → 预置 LoaderEntryOneShot = LoaderEntrySelected（规格 P6）→ 冷复位" \
+            # 试启动版本（动作模式）选项解析完就预置了 OneShot（规格 9.2）：重试之前值还在，不再写
+            t "  fail-open 菜单：menupick=android → OneShot 已是 LoaderEntrySelected，不再写（规格 P6、9.2）→ 冷复位" \
                 python3 - "$d/serial-1.txt" <<'EOF'
 import sys
 L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
 a = L.index("fail-open: gk3.menupick=android")
-b = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf (LoaderEntrySelected) written before the retry (read back OK)")
+b = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf (LoaderEntrySelected) already written in this run, not "
+            "written again before the retry")
 c = next(i for i, x in enumerate(L) if x.startswith("fail-open: start Android again: ResetSystem(EfiResetCold)"))
 assert a < b < c, (a, b, c)
 EOF
             [ $? = 0 ] || r=1
+            $FX esp-get "$d/disk.img" "$d/manifest.json" "$(sort -V "$d/newlogs-1.txt" | head -1)" "$d/log-1a.txt" || r=1
+            t "  ESP 日志（第 1 次）：试启动版本选项解析完就预置了 OneShot（规格 9.2）" \
+                grep -q '^oneshot: LoaderEntryOneShot=gk3-s1test\.conf (LoaderEntrySelected) written before the rest of this boot (trial version) (read back OK)$' "$d/log-1a.txt" || r=1
             t "第 2 次：第一级加载当前版本（gk3.trial=0）" sh -c "
                 grep -q '^gk3boot.result=fail-open stage=decision dir=$V trial=0 ' '$d/serial-1.txt' &&
                 test \$(grep -c '^!! FAIL-OPEN at decision: merging: the executor (why=merging) is unavailable' '$d/serial-1.txt') = 2" || r=1
@@ -1166,6 +1183,8 @@ assert a < b < c < e < f, (a, b, c, e, f)
 EOF
             [ $? = 0 ] || r=1
             t "QEMU 是 gk3boot 关的机（不是超时）" grep -q '^# qemu exit=0 ' "$d/serial-1.txt" || r=1
+            t "动作模式：fail-open 菜单选定之后不再往屏幕上打字（规格 8.12；ESP 日志里照样有）" \
+                sh -c "! grep -q '^fail-open: picked\|^gk3boot.result=poweroff' '$d/serial-1.txt'" || r=1
             t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
             vis "$d" LoaderEntryOneShot "(absent)" || r=1
             # 进执行端之前清掉 BCB、记下分派（why=bootloader，第 1 次），之后交接失败；不扣 tries、不计 boot_streak
@@ -1218,6 +1237,30 @@ EOF
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 0 \
                 --s2 state=pending --s2 left=2 --s2 slot=a --s2 req=1111111111111111 --s2 trial=0.4.1 \
                 --s2 cur=0.4.0 || r=1
+            # 观察模式不预置 OneShot（规格 9.2 只对动作模式）
+            t "观察模式：ESP 日志里没有 oneshot: 行" sh -c "! grep -q '^oneshot: ' '$d/log-1.txt'" || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            [ $r = 0 ]; } ;;
+    s1-trial-action)
+        say "s1-trial-action：同 s1-trial-ok 但是动作模式 → 试启动版本 0.4.1 选项解析完就预置 OneShot（规格 9.2）"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=print --s2-dir 0.4.1=real --current 0.4.0 --trial 0.4.1,a,3,1111111111111111 && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            # _a 已成功、不扣 tries：只因为是试启动而预置；首跑迁移留一份日志
+            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode action --streak 1 \
+                --load-options "$(s1opts "" 0.4.1 1)" --log-has '^dispatch: action=migrate ' \
+                --log-has '^oneshot: LoaderEntryOneShot=gk3-android\.conf \(LoaderEntrySelected\) written before the rest of this boot \(trial version\) \(read back OK\)$' \
+                --bootimg "$P/linux-a.img" --slot a --event none \
+                --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 1 --rec-flags 1 \
+                --rec-events 1 --rec-event migrated:-:1 \
+                --s2 state=pending --s2 left=2 --s2 slot=a --s2 req=1111111111111111 --s2 trial=0.4.1 \
+                --s2 cur=0.4.0 --s2 last=1 || r=1
+            vis "$d" LoaderEntryOneShot gk3-android.conf || r=1
             [ $r = 0 ]; } ;;
     s1-trial-repeat)
         say "s1-trial-repeat：同一 id 的登记已采纳（left 2）→ 不重新采纳，left 2→1"
@@ -1458,10 +1501,13 @@ EOF
                 --streak 1 --bootimg "$P/linux-a.img" --slot a --event none \
                 --load-options "$(s1opts "$LEGACY_OPTS" 0.4.1 1)" \
                 --log-has '^mode: action dispatch=on ' --log-has '^dispatch: action=migrate ' \
+                --log-has '^oneshot: LoaderEntryOneShot=gk3boot-android-a\.conf \(LoaderEntrySelected\) written before the rest of this boot \(trial version\) \(read back OK\)$' \
                 --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK" || r=1
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 1 --rec-flags 1 \
                 --rec-events 1 --rec-event migrated:-:1 --s2 state=pending --s2 left=2 --s2 slot=a \
                 --s2 trial=0.4.1 --s2 cur= --s2 req=00000000000000a1 --s2 last=1 || r=1
+            # 试启动（规格 9.2）：外层这次给的条目 ID 是改写过的旧条目
+            vis "$d" LoaderEntryOneShot gk3boot-android-a.conf || r=1
             [ $r = 0 ]; } ;;
     legacy-trial-reset|legacy-trial-reset-scan)
         if [ "$s" = legacy-trial-reset ]; then nc=(); why=pointer
@@ -1529,7 +1575,7 @@ EOF
             python3 qemu/check_misc.py "$d/misc-before-2.bin" "$d/misc-after-2.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     visor-oneshot)
-        say "visor-oneshot：外层 Visor，boot.conf (a)（有 Windows，autoboot=0），默认项设成 Windows，HAL 预置了 OneShot=gk3-android"
+        say "visor-oneshot：外层 Visor，boot.conf (a)（有 Windows，autoboot=0），默认项设成 Windows，HAL 关机钩子写了 OneShot=gk3-android"
         say "  → 不出菜单启动 Android；试启动版本 0.4.1 遇到 boot_a 内容损坏 → 标失败、预置 OneShot、复位 → 仍不出菜单"
         say "  启动 gk3-android → 当前版本标 _a 不可启动、启动 _b"
         visor_ok && vfresh "$d" a --windows --s2-dir 0.4.1=real --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
