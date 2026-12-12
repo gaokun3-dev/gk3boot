@@ -4,6 +4,9 @@
  * 真机上那是 EFI zboot 内核；测试盘上换成这个小 PE：它打印一行可被测试脚本认出的标记
  * （带上 systemd-boot 传来的 LoadOptions 与 LoaderEntrySelected），然后 ResetSystem(Shutdown)
  * 让 QEMU 退出。测试用它确认"探针复位之后，下一次启动回到了 default 的 Android 条目"。
+ *
+ * 另编一份 GK3_FAKE_WHO="WINDOWS"（gk3-fake-windows.efi），冒充 \EFI\Microsoft\Boot\bootmgfw.efi：外层的默认项
+ * 是 Windows 时，测试据它那一行看出外层启动了哪个条目（qemu/run-boot-tests.sh 的 boot-corrupt-trial-default、visor-*）。
  */
 #include "gk3efi.h"
 

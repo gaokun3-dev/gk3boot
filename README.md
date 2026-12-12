@@ -283,7 +283,7 @@ id=<16位小写十六进制，不为全0>
   └── HAL提交：cur_ver = ver
 ```
 
-- 第二级在`gk3.trial=1`时：fail-open先把试启动标成失败（事件15，aux 4）；选中槽的`boot_x`内容损坏时不写BCAB，标失败（aux 7）后冷复位，交给当前版本判断（§5.3）。
+- 第二级在`gk3.trial=1`时：fail-open先把试启动标成失败（事件15，aux 4）；选中槽的`boot_x`内容损坏时不写BCAB，标失败（aux 7）、预置`LoaderEntryOneShot`后冷复位，交给当前版本判断（§5.3）。
 - 提交由`boot_control` HAL在开机完成时决定：版本块处于试启动中、这次经第一级启动、`androidboot.gk3boot.trial=1`、`dir`等于`trial_ver`且槽相符时提交（`cur_ver=dir`、清空试启动字段），版本或槽不符时作废。提交后HAL改写指针文件、删除登记文件、回收其余版本目录，失败的版本仍留在记录里。
 - 与A/B槽的试启动叠加：OTA给新槽`tries 6`，postinstall登记`tries=3`。新第二级正常而新ROM无法启动时，三次之后第一级改回当前版本，再由第二级扣完新槽的次数回落到旧槽；新第二级立即失败时，同一次开机改加载当前版本。试启动期间进入recovery或执行端同样消耗试启动次数。
 
@@ -339,7 +339,7 @@ id=<16位小写十六进制，不为全0>
 
 - **内容错误**（头解析失败、头版本不是2、`total_size`不合理、SHA-1(id)不符、内核不是PE、没有ramdisk、FDT无效）：记`boot_corrupt`事件，在BCAB里把该槽标为不可启动（`SetSlotAsUnbootable`），重新选槽（可能得到另一槽、`noslot`或`merging`），即使没有扣`tries`也写BCAB。另一槽也是内容错误时同样标记，结果为`noslot`。
 - **读取错误**（GPT里没有`boot_x`、分配内存失败、I/O错误）：可能只是这一次的故障，不写BCAB、不换槽，fail-open。标记是持久的，误标会把完好的槽永久换成另一槽，而另一槽可能是更旧的Android。
-- 试启动版本（`gk3.trial=1`）发现内容错误时不写BCAB：把试启动标为失败（aux 7）后冷复位，由第一级改加载当前版本、按同样的规则判断。新第二级的判断若有误，回到当前版本也撤不回BCAB里的标记。
+- 试启动版本（`gk3.trial=1`）发现内容错误时不写BCAB：把试启动标为失败（aux 7），预置`LoaderEntryOneShot`（§5.7）后冷复位，由第一级改加载当前版本、按同样的规则判断。新第二级的判断若有误，回到当前版本也撤不回BCAB里的标记。外层在这次开机读到HAL预置的`LoaderEntryOneShot`时已经删除了它，不再预置的话，复位后外层启动自己的默认项；默认项是别的系统时，Android要等用户手动选择。
 
 观察模式只记"会怎么做"。
 
@@ -383,7 +383,7 @@ id=<16位小写十六进制，不为全0>
 
 ### 5.7 预置`LoaderEntryOneShot`
 
-交给`boot_x`里的recovery、执行端、第三方Recovery之前，以及fail-open菜单里"启动 Android"冷复位之前，第二级把`LoaderEntryOneShot`写成外层这次开机写下的`LoaderEntrySelected`（属性`NV|BS|RT`，写后读回），从那里重启（例如恢复出厂设置之后）仍回到这个条目，不会进入外层的默认项。外层读到`LoaderEntryOneShot`就删除它，所以每次交接之前都写。
+交给`boot_x`里的recovery、执行端、第三方Recovery之前，fail-open菜单里"启动 Android"冷复位之前，以及试启动版本发现`boot_x`内容损坏、标失败后冷复位之前（§5.3），第二级把`LoaderEntryOneShot`写成外层这次开机写下的`LoaderEntrySelected`（属性`NV|BS|RT`，写后读回），从那里重启（例如恢复出厂设置之后）仍回到这个条目，不会进入外层的默认项。外层读到`LoaderEntryOneShot`就删除它，所以每次交接之前都写。
 
 不写的情况（只记日志）：外层的`LoaderFeatures`没有bit3（`ENTRY_ONESHOT`）；没有`LoaderEntrySelected`或它不是ASCII；条目是专用条目（带`gk3.action`或`gk3.initrd`）：它的ID就是专用条目自己，从执行端重启会再次进入执行端。写不进去时记异常日志，照常交接。正常启动Android时不预置：Android里的重启由HAL在开机时预置。
 
@@ -497,7 +497,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的只读探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省47个场景；GK3_BOOTIMG给出实机镜像时另有real）
+# 第一级与第二级：QEMU端到端（缺省48个场景；GK3_BOOTIMG给出实机镜像时另有real）
 bash scripts/test-boot.sh
 
 # gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各278项）

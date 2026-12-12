@@ -41,8 +41,9 @@
  * 当时可用的项（"启动 Android" = 冷复位重试）。菜单连续 300 秒没有输入就关机；没有 GOP 时 60 秒后关机。除了用户选的项，
  * 不冷复位、不返回外层：返回或复位都会让外层再次启动我们，形成无人值守的重启循环。
  *
- * 预置 LoaderEntryOneShot（规格 P6）：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，以及 fail-open 菜单里
- * "启动 Android"冷复位之前，把它写成外层这次开机写下的 LoaderEntrySelected，从那里重启仍回到这个条目，不进外层的默认项。
+ * 预置 LoaderEntryOneShot（规格 P6）：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单里
+ * "启动 Android"冷复位之前，以及试启动版本发现 boot_x 内容损坏、标失败后冷复位之前（规格 8.7），把它写成外层这次开机
+ * 写下的 LoaderEntrySelected，从那里重启仍回到这个条目，不进外层的默认项。
  * 专用条目（带 gk3.action / gk3.initrd）不写：那个 ID 就是专用条目自己。
  *
  * LoadOptions（条目的 options 行，空格分隔；第一级原样转交）：
@@ -181,6 +182,7 @@ static void pre_start(void)
 
 static void failopen_mark_trial(void);                                  /* GK3 记录一节 */
 static void __attribute__((noreturn)) failopen_menu(const char *why);    /* main 之前 */
+static void preset_oneshot(const char *before);                          /* 交接一节 */
 
 /* Android 确实无法启动时（规格 8.6；可恢复的处理 —— 换槽、进执行端 —— 都已做过）：记日志并写入 ESP；试启动版本把
  * 试启动标成失败（动作模式、记录可写时）；然后显示 fail-open 菜单（上方是原因，下方是当时可用的项），由用户选择。
@@ -1169,7 +1171,7 @@ static void would_check_boot(const gk3_sel *s)
 /* 动作模式、不强制槽、不是第三方 recovery：选中槽的 boot_x 先整份读进来（step_boot 复用这份缓存）。
  *   读取错误：不标记、不换槽，fail-open —— 可能只是这一次的故障，BCAB 里的标记却是持久的；
  *   内容错误、这次是试启动版本：不写 BCAB（新第二级若判断有误，第一级回到当前版本也撤不回 BCAB 里的标记），
- *     把试启动标成失败并写回、冷复位，由第一级加载当前版本、按同样的规则重新判断；写不进去就 fail-open；
+ *     把试启动标成失败并写回、预置 OneShot 后冷复位，由第一级加载当前版本、按同样的规则重新判断；写不进去就 fail-open；
  *   内容错误：记事件 boot_corrupt、在 BCAB 副本里把这一槽标成不可启动（SetSlotAsUnbootable）、重新选槽，
  *     要写 BCAB（即使没扣 tries）。另一槽也是内容错误 → 同样标不可启动，按"两槽都不可启动"处理；
  *     另一槽是读取错误 → 不标，照常往下走（写 BCAB 后 step_boot 再读，仍失败则 fail-open）。 */
@@ -1191,6 +1193,9 @@ static void check_boot(uint8_t *copy, uint8_t merge, gk3_sel *s)
             fail_open("boot", "%s (trial version, but the GK3 record holds no pending trial to mark failed)", e);
         if (rec_write("trial-failed"))
             fail_open("boot", "%s (trial version, and marking the trial failed could not be written)", e);
+        /* 外层这次开机读 OneShot 时已把它删了（HAL 预置的那一份）：不预置的话复位后外层启动它的默认项，默认项是
+         * 别的系统时，Android 要等用户手动选择才会由当前版本重新判断（规格 8.7、P6） */
+        preset_oneshot("the restart");
         gk3_logf("gk3boot.result=trial-failed t=%llu ms; ResetSystem(EfiResetCold)\n", MS());
         gk3_log_close(&g_log);
         gk3_rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
@@ -1594,9 +1599,10 @@ static void step_cmdline(void)
 
 /* ------------------------------------------------------------------ 5. 交接与 fail-open 菜单 */
 
-/* 规格 P6：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，以及 fail-open 菜单的"启动 Android"冷复位之前，
- * 把 LoaderEntryOneShot 写成外层这次开机写下的 LoaderEntrySelected（只用标准变量与外层自己给的 ID）。从那里重启
- * 仍回到这个条目，不进外层的默认项（可能是别的系统，例如恢复出厂设置之后）。外层读到 OneShot 就删，所以每次都写。
+/* 规格 P6：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单的"启动 Android"冷复位之前，以及
+ * 试启动版本发现 boot_x 内容损坏后冷复位之前（check_boot，规格 8.7），把 LoaderEntryOneShot 写成外层这次开机写下的
+ * LoaderEntrySelected（只用标准变量与外层自己给的 ID）。从那里重启仍回到这个条目，不进外层的默认项（可能是别的系统，
+ * 例如恢复出厂设置之后）。外层读到 OneShot 就删，所以每次都写。
  * 不写的情况（只记日志）：专用条目（它的 ID 就是专用条目自己，从执行端重启会再进执行端）；外层的 LoaderFeatures 没有
  * ENTRY_ONESHOT（不会消费它，写了就一直留着）；没有 LoaderEntrySelected，或它不是 ASCII（gk3_bli_get 把非 ASCII 记成
  * '?'，照写就成了另一个 ID）。写不进去只记异常，照常交接 / 复位。观察模式同样写：观察模式走到这里的只有用户在

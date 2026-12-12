@@ -47,8 +47,10 @@
 # boot_x 损坏（规格 8.7）：只对内容错误换槽，读取错误不写 BCAB；两槽都能启动（misc 变体 both-ok）：
 #   boot-corrupt-switch  boot_a 的 SHA1(id) 不对 → BCAB 里 _a 标不可启动（15/0）、事件 boot_corrupt → 启动 _b（event=fallback）
 #   boot-ioerr           blkdebug 让 boot_a 整份读出 EIO → 不标不可启动、不换槽 → fail-open；misc 逐字节不变
-#   boot-corrupt-trial   试启动版本遇到 boot_a 内容损坏 → 不写 BCAB，标试启动失败（aux 7）并冷复位 → 第一级加载当前版本 →
-#                        它标 _a 不可启动、启动 _b（同一次 QEMU 里两次开机）
+#   boot-corrupt-trial   试启动版本遇到 boot_a 内容损坏 → 不写 BCAB，标试启动失败（aux 7），预置 OneShot 后冷复位 →
+#                        第一级加载当前版本 → 它标 _a 不可启动、启动 _b（同一次 QEMU 里两次开机）
+#   boot-corrupt-trial-default  同上，但外层的默认项是 Windows（LoaderEntryDefault=auto-windows，ESP 上有假的 bootmgfw.efi），
+#                        第一次开机经 HAL 预置的 OneShot 进来：复位之前不预置 OneShot 的话，第二次开机进的是 Windows
 #
 # recovery放在boot里（BOARD_USES_RECOVERY_AS_BOOT）：boot_a的ramdisk多出first_stage_ramdisk/与system/bin/recovery：
 #   rab-normal       动作模式、BCB空 → 正常启动，cmdline最后多一项androidboot.force_normal_boot=1；首跑迁移那一次留一份日志
@@ -131,7 +133,7 @@ SCEN=("$@")
 if [ ${#SCEN[@]} -eq 0 ]; then
     SCEN=(linux-a linux-b force-a strictnx espfull badsha miscerr
           action-normal action-tries bcb-present vab-merging bcb-dispatch migrate exec-missing hint-last-slot
-          boot-corrupt-switch boot-ioerr boot-corrupt-trial
+          boot-corrupt-switch boot-ioerr boot-corrupt-trial boot-corrupt-trial-default
           rab-normal rab-recovery
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fox menu-fox-absent failopen-menu failopen-trial
           failopen-keys
@@ -417,6 +419,40 @@ s1_obs() {
         --dt-marker "gk3boot-dtb-$slot-$RUN" --initrd-marker "$IMARK"
 }
 no_fake() { t "串口：没有假第二级起来" sh -c "! grep -q 'GK3-FAKE-S2' '$1'"; }
+
+# boot-corrupt-trial、boot-corrupt-trial-default、visor-oneshot 共用（同一次 QEMU 的两次开机，s1_run 之后）：试启动版本 0.4.1
+# 遇到 boot_a 内容损坏 → 不写 BCAB、标试启动失败（aux 7），预置 OneShot = LoaderEntrySelected 后冷复位 → 第一级加载当前版本 →
+# 它标 _a 不可启动、启动 _b。ct_check 场景 目录 外层给的条目 ID
+ct_check() {
+    local s=$1 d=$2 id=$3 r=0
+    t "两次开机、各留一份日志" test "$(wc -l < "$d/newlogs-1.txt")" = 2 || r=1
+    $FX esp-get "$d/disk.img" "$d/manifest.json" "$(sort -V "$d/newlogs-1.txt" | head -1)" "$d/log-1a.txt" || r=1
+    t "第 1 次（试启动版本 0.4.1）：boot_a 内容错误 → 不写 BCAB、标试启动失败、冷复位" sh -c "
+        grep -q '^load_options: \".*gk3.ver=0.4.1 gk3.trial=1\"\$' '$d/log-1a.txt' &&
+        grep -q '^note: boot_a content error (boot_a: SHA1(id) MISMATCH: .*) seen by the trial version 0.4.1: BCAB NOT written; marking the trial failed (aux 7) and restarting' '$d/log-1a.txt' &&
+        grep -q '^gk3boot.result=trial-failed ' '$d/log-1a.txt' && ! grep -q '^misc: wrote' '$d/log-1a.txt'" || r=1
+    t "  复位之前预置 LoaderEntryOneShot = LoaderEntrySelected = $id（规格 8.7、P6）" python3 - "$d/log-1a.txt" "$id" <<'EOF'
+import sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+a = next(i for i, x in enumerate(L) if x.startswith("note: boot_a content error ") and "seen by the trial version" in x)
+b = L.index("oneshot: LoaderEntryOneShot=%s (LoaderEntrySelected) written before the restart (read back OK)" % sys.argv[2])
+c = next(i for i, x in enumerate(L) if x.startswith("gk3boot.result=trial-failed "))
+assert a < b < c, (a, b, c)
+EOF
+    [ $? = 0 ] || r=1
+    s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode action --streak 1 \
+        --load-options "$(s1opts "" "$V" 0)" --bootimg "$P/linux-b.img" --slot b --event fallback \
+        --log-has '^note: boot_a content error .*: _a marked unbootable, event boot_corrupt \(aux 2\); selected again: boot slot=_b ' \
+        --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK" || r=1
+    # 事件：s2_trial_failed（_a，aux 7）、boot_corrupt（_a，aux 2）、首跑迁移、回落（_b）
+    python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=15/0 b=14/1/ok" \
+        --rec-streak 1 --rec-flags 0x3 --rec-events 4 --rec-event fallback:b:0 --rec-has-event s2_trial_failed:a:7 \
+        --rec-has-event boot_corrupt:a:2 --s2 state=failed --s2 trial=0.4.1 --s2 left=0 --s2 cur="$V" \
+        --s2 last=2 || r=1
+    # 第二次开机外层读到 OneShot 就删；当前版本正常启动 Android，不预置
+    vis "$d" LoaderEntryOneShot "(absent)" || r=1
+    return $r
+}
 
 # fail-open 菜单画出之后（评审 B1）：屏幕（串口）上 "menu: items" 那一行之后不再有 menu.c 的行，ESP 日志里照样有。
 # menu_quiet 串口文字 ESP日志 ESP日志里菜单之后必须有的行（正则）…
@@ -791,31 +827,28 @@ EOF
                --log-has '^!! FAIL-OPEN at boot: read boot_a \([0-9]+ bytes\): .* \(read error: slot _a NOT marked unbootable\)$')
             M=(--unchanged)
             act_run "$s" "$d" 1; } ;;
-    boot-corrupt-trial)
-        say "boot-corrupt-trial：试启动版本 0.4.1 遇到 boot_a 内容损坏 → 不写 BCAB、标试启动失败（aux 7）、复位 →"
+    boot-corrupt-trial|boot-corrupt-trial-default)
+        say "$s：试启动版本 0.4.1 遇到 boot_a 内容损坏 → 不写 BCAB、标试启动失败（aux 7）、预置 OneShot、复位 →"
         say "  第一级加载当前版本 → 它标 _a 不可启动、启动 _b"
-        s1fresh "$d" "" --s2-dir 0.4.1=real --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+        win=()
+        [ "$s" = boot-corrupt-trial-default ] && win=(--windows) && \
+            say "  外层的默认项是 Windows（LoaderEntryDefault=auto-windows），第一次开机经 HAL 预置的 OneShot 进来"
+        s1fresh "$d" "" "${win[@]}" --s2-dir 0.4.1=real --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --misc "$P/misc-both-ok.bin" --corrupt-a && \
             $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-trial 0.4.1 --s2-state pending --s2-left 3 --s2-slot a \
                 --s2-req-id 8888888888888888 >/dev/null && {
             r=0
+            if [ "$s" = boot-corrupt-trial-default ]; then
+                $FX vars "$d/vars.fd" "$d/vars.fd.new" --set LoaderEntryDefault=auto-windows --oneshot gk3-android.conf \
+                    >/dev/null && mv "$d/vars.fd.new" "$d/vars.fd" || r=1
+            fi
             Q=(--machine-opts acpi=off)
             s1_run "$s" "$d" 1 || r=1
-            t "两次开机、各留一份日志" test "$(wc -l < "$d/newlogs-1.txt")" = 2 || r=1
-            $FX esp-get "$d/disk.img" "$d/manifest.json" "$(sort -V "$d/newlogs-1.txt" | head -1)" "$d/log-1a.txt" || r=1
-            t "第 1 次（试启动版本 0.4.1）：boot_a 内容错误 → 不写 BCAB、标试启动失败、冷复位" sh -c "
-                grep -q '^load_options: \".*gk3.ver=0.4.1 gk3.trial=1\"\$' '$d/log-1a.txt' &&
-                grep -q '^note: boot_a content error (boot_a: SHA1(id) MISMATCH: .*) seen by the trial version 0.4.1: BCAB NOT written; marking the trial failed (aux 7) and restarting' '$d/log-1a.txt' &&
-                grep -q '^gk3boot.result=trial-failed ' '$d/log-1a.txt' && ! grep -q '^misc: wrote' '$d/log-1a.txt'" || r=1
-            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode action --streak 1 \
-                --load-options "$(s1opts "" "$V" 0)" --bootimg "$P/linux-b.img" --slot b --event fallback \
-                --log-has '^note: boot_a content error .*: _a marked unbootable, event boot_corrupt \(aux 2\); selected again: boot slot=_b ' \
-                --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK" || r=1
-            # 事件：s2_trial_failed（_a，aux 7）、boot_corrupt（_a，aux 2）、首跑迁移、回落（_b）
-            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=15/0 b=14/1/ok" \
-                --rec-streak 1 --rec-flags 0x3 --rec-events 4 --rec-event fallback:b:0 --rec-has-event s2_trial_failed:a:7 \
-                --rec-has-event boot_corrupt:a:2 --s2 state=failed --s2 trial=0.4.1 --s2 left=0 --s2 cur="$V" \
-                --s2 last=2 || r=1
+            ct_check "$s" "$d" gk3-android.conf || r=1
+            if [ "$s" = boot-corrupt-trial-default ]; then
+                t "Windows 一次也没启动（复位后仍经 gk3-android.conf）" sh -c "! grep -q 'GK3-FAKE-WINDOWS' '$d/serial-1.txt'" || r=1
+                vis "$d" LoaderEntryDefault auto-windows || r=1
+            fi
             [ $r = 0 ]; } ;;
     rab-normal)
         say "rab-normal：boot_a是recovery-as-boot结构、BCB空 → 正常启动，cmdline带androidboot.force_normal_boot=1"

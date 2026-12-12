@@ -6,6 +6,7 @@
   fixture.py mkdisk   --out DIR [--bootimg 完整 boot.img] [--variant normal|broken|espfull]
                       [--boot-a IMG] [--boot-b IMG] [--misc FILE] [--corrupt-a] [--corrupt-b]
                       [--layout s1|legacy ...]（两级加载的布局，见 esp_s1 / esp_legacy；不给 = gk3probe 的盘）
+                      [--windows]（s1：ESP 上放假的 Windows 启动管理器，见 esp_s1）
   fixture.py snapshot DISK MANIFEST OUT.json
   fixture.py diff     BEFORE.json AFTER.json [--allow-misc] [--new-logs-out FILE]
                       只允许 ESP 上多出 \\EFI\\gk3boot\\{probe\\log-*,log\\boot-*}.txt 与条目计数改名；
@@ -262,8 +263,12 @@ def esp_s1(put, a):
     条目）、第一级 EFI/gk3boot/gk3boot.efi、--s2-dir 给出的版本目录、指针文件 current（--current）、登记文件（--trial）、
     单一条目 gk3-android.conf。--s1-options：另写一个测试条目 gk3-s1test.conf（sort-key 0gk2，排在 gk3-android.conf
     之前，所以是默认项），efi 同样指向第一级，带这些 options；再给 --s1-oneshot 时它排在最后（sort-key zzgk3s1test），
-    只经 LoaderEntryOneShot 进入，默认项仍是 gk3-android.conf。--fastboot-img：执行端放进每个 real 版本目录。"""
+    只经 LoaderEntryOneShot 进入，默认项仍是 gk3-android.conf。--fastboot-img：执行端放进每个 real 版本目录。
+    --windows：EFI/Microsoft/Boot/bootmgfw.efi 放假的 Windows 启动管理器（gk3-fake-windows.efi，打印启动它的条目 ID
+    后关机），外层把它自动发现为一个条目（systemd-boot 的 auto-windows）。"""
     sd_files(put, "timeout 0\nconsole-mode keep\neditor no\n")
+    if a.windows:
+        put("EFI/Microsoft/Boot/bootmgfw.efi", open(os.path.join(EFI_BUILD, "gk3-fake-windows.efi"), "rb").read())
     put("EFI/gk3boot/gk3boot.efi", open(os.path.join(EFI_BUILD, "gk3boot-stage1.efi"), "rb").read())
     for spec in a.s2_dir or []:
         ver, what = spec.split("=", 1)
@@ -1020,6 +1025,7 @@ def main():
     p.add_argument("--trial", help="s1：登记文件 EFI/gk3boot/trial，V,SLOT,TRIES,ID")
     p.add_argument("--s1-options", help="s1：另写测试条目 gk3-s1test.conf（默认项）带这些 options")
     p.add_argument("--s1-oneshot", action="store_true", help="s1：测试条目排在最后，只经 LoaderEntryOneShot 进入")
+    p.add_argument("--windows", action="store_true", help="s1：EFI/Microsoft/Boot/bootmgfw.efi 放假的 Windows 启动管理器")
     p.add_argument("--legacy-efi", help="v0.3.0 发布版的 gk3boot.efi（legacy 布局、--s2-dir …=legacy）")
     p.add_argument("--migrate", help="legacy：照 postinstall 迁移，V1=real|print|return|reset|<文件>")
     p.add_argument("--migrate-slot", default="a", choices=["a", "b"], help="legacy：迁移的目标槽")

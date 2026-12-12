@@ -46,7 +46,7 @@ BOOTLIB_OBJ := $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(B)/lib/gk3keys.o
 LIB_HDR  := $(wildcard $(GK3)/efi/lib/*.h)
 
 # QEMU 测试用的假内核与假第二级总是有；探针（S4）、入口（S5）、第一级的源码在才编
-PROGS    := $(B)/gk3-fake-android.efi \
+PROGS    := $(B)/gk3-fake-android.efi $(B)/gk3-fake-windows.efi \
             $(B)/gk3-fake-s2-print.efi $(B)/gk3-fake-s2-return.efi $(B)/gk3-fake-s2-reset.efi
 ifneq ($(wildcard $(GK3)/efi/probe/gk3probe.c),)
 PROGS    += $(B)/gk3probe.efi $(B)/gk3probe-child.efi
@@ -122,6 +122,16 @@ $(B)/gk3probe.so: $(B)/probe/gk3probe.o $(B)/probe/child_blob.o $(LIB_OBJ) $(COR
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 $(B)/gk3-fake-android.so: $(B)/qemu/fake-android.o $(LIB_OBJ) $(CORE_OBJ)
+	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
+
+# 同一份源码换个标记，冒充 ESP 上的 \EFI\Microsoft\Boot\bootmgfw.efi：外层把它自动发现为 Windows 启动管理器的条目
+# （systemd-boot 的 auto-windows、Visor 的 windows-boot-manager），qemu/run-boot-tests.sh 的 boot-corrupt-trial-default
+# 与 visor-* 用它当"默认项是别的系统"，误启动了它时串口上有 GK3-FAKE-WINDOWS
+$(B)/qemu/fake-windows.o: $(GK3)/qemu/fake-android.c $(GK3)/efi/lib/gk3efi.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DGK3_FAKE_WHO='"WINDOWS"' -c $< -o $@
+
+$(B)/gk3-fake-windows.so: $(B)/qemu/fake-windows.o $(LIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 # 假第二级（测第一级，qemu/run-boot-tests.sh 的 s1-*、legacy-*）：同一份源码编三份
