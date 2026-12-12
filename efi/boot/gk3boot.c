@@ -66,6 +66,7 @@
 #include "gk3disk.h"
 #include "gk3keys.h"
 #include "handoff.h"
+#include "logo.h"
 #include "menu.h"
 
 #ifndef GK3BOOT_VERSION
@@ -1036,6 +1037,7 @@ static void commit_recovery(const gk3_bcb_info *bi, const gk3_disp_plan *dp)
 
 static bool g_slot_known;              /* 选过槽了（set_slot）：菜单可以看选中槽的 boot_x */
 static bool g_pick_used;               /* gk3.menupick 已用在本次运行第一次要显示的菜单上（规格 8.6） */
+static bool g_menu_drawn;              /* 本次运行画过菜单：交给 Android 或 recovery 之前重画开机 Logo（规格 8.12） */
 
 static bool executor_present(void)
 {
@@ -1157,6 +1159,7 @@ static gk3_pick menu_pick(void)
             gk3_logf("menu: gk3.menupick=%s%s\n", gk3_pick_name((gk3_pick)opt.menupick),
                      p == (gk3_pick)opt.menupick ? "" : " (not available: start Android)");
         } else {
+            g_menu_drawn = true;
             gk3_menu_end e = gk3_menu_run(&rq, &p);
             gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
             if (e == GK3_MENU_NO_GOP) {
@@ -1621,6 +1624,9 @@ static void step_cmdline(void)
         fail_open("cmdline", "boot.img cmdline does not fit");
     /* recovery-as-boot：正常启动要带force_normal_boot，不带就是recovery（AOSP的约定：boot镜像的cmdline里不写它） */
     a.force_normal_boot = !g_recovery && boot_has(GK3_RD_FIRST_STAGE);
+    /* 规格 8.12：正常启动 Android 时屏幕上不出现文字（内核不建 DRM 客户端、EFI stub 不打字），开机 Logo 留到
+     * SurfaceFlinger；recovery 与第三方 Recovery 照旧（它们的界面是否依赖 fbdev 未确认） */
+    a.quiet_screen = !g_recovery && !g_fox;
     gk3_err e = gk3_cmdline_android(base, &a, out, sizeof(out));
     if (e)
         fail_open("cmdline", "gk3_cmdline_android: %s", gk3_strerror(e));
@@ -1730,6 +1736,8 @@ static void __attribute__((noreturn)) boot_selected(void)
         gk3_logf("gk3boot: booting boot_%c%s via H2 (t=%llu ms)\n", 'a' + g_slot, g_recovery ? " (recovery)" : "",
                  MS());
     }
+    if (g_menu_drawn)
+        gk3_logo_draw("after the menu");      /* 菜单选定后清成了黑屏（规格 8.12） */
     EFI_STATUS r = gk3_linux_boot(&L, pre_start, &stage);
     /* 只有失败才回到这里 */
     fail_open("handoff", "%s: %s", stage, gk3_efi_strerror(r));
@@ -1762,6 +1770,7 @@ static void __attribute__((noreturn)) failopen_menu(const char *why)
             gk3_logf("fail-open: gk3.menupick=%s%s\n", gk3_pick_name((gk3_pick)opt.menupick),
                      p == (gk3_pick)opt.menupick ? "" : " (not available: power off)");
         } else {
+            g_menu_drawn = true;
             gk3_menu_end e = gk3_menu_run(&rq, &p);
             if (e == GK3_MENU_NO_GOP) {
                 gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
@@ -1850,6 +1859,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     gk3_log_init(LOG_CAP);
     gk3_lg.screen = false;      /* 模式定下来之前先不上屏幕（动作模式整个正常路径都不上） */
     step_header();
+    gk3_logo_draw("at start");  /* 规格 8.12：外层的菜单或文字换回固件的开机 Logo，一直留到 Android 的开机动画 */
     g_menu = menu_wanted();     /* 规格 8.2：step_header 之后、step_serial 之前 */
     step_serial();
     step_disk();

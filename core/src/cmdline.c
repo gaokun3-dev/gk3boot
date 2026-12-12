@@ -115,6 +115,7 @@ gk3_err gk3_cmdline_android(const char *base, const gk3_android_args *a, char *o
     const char *p = base, *t;
     size_t n;
     char suffix[3] = {'_', 0, 0};
+    bool has_drm_client = false, has_quiet = false;
 
     if (!out_len)
         return GK3_ENOSPC;
@@ -131,6 +132,10 @@ gk3_err gk3_cmdline_android(const char *base, const gk3_android_args *a, char *o
         for (size_t k = 0; k < sizeof(ours) / sizeof(ours[0]); k++)
             if (key_is(t, n, ours[k]))
                 drop = true;
+        if (key_is(t, n, "drm_client_lib.active"))
+            has_drm_client = true;
+        if (key_is(t, n, "quiet"))
+            has_quiet = true;
         if (!drop)
             token(&b, t, n);
     }
@@ -158,6 +163,17 @@ gk3_err gk3_cmdline_android(const char *base, const gk3_android_args *a, char *o
         kv(&b, "androidboot.serialno", a->serialno);
     if (a->force_normal_boot)
         kv(&b, "androidboot.force_normal_boot", "1");
+    /* 值留空：drivers/gpu/drm/clients/drm_client_setup.c只认fbdev与log，空串既不建客户端也不告警 */
+    if (a->quiet_screen && !has_drm_client) {
+        if (b.len)
+            put(&b, " ", 1);
+        puts_(&b, "drm_client_lib.active=");
+    }
+    if (a->quiet_screen && !has_quiet) {
+        if (b.len)
+            put(&b, " ", 1);
+        puts_(&b, "quiet");
+    }
     return b.overflow ? GK3_ENOSPC : GK3_OK;
 }
 

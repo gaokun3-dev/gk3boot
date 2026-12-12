@@ -84,6 +84,8 @@ def opt_val(opts, k):
 
 
 def expected_cmdline(base, slot, version, event, entry, mode="observe", streak=None, dispatch=False, fnb=False, s1=None):
+    has_drm = any(key(x) == "drm_client_lib.active" for x in tokens(base))
+    has_quiet = any(key(x) == "quiet" for x in tokens(base))
     t = [x for x in tokens(base) if key(x) not in OURS]
     t += ["androidboot.slot_suffix=_" + slot, "androidboot.bootloader=gk3boot-" + version,
           "androidboot.gk3boot.event=" + event]
@@ -106,6 +108,13 @@ def expected_cmdline(base, slot, version, event, entry, mode="observe", streak=N
     t.append("androidboot.serialno=" + FIXTURE_SERIAL)
     if fnb:
         t.append("androidboot.force_normal_boot=1")  # boot_x带recovery（first_stage_ramdisk/）且不是进recovery
+    # 规格 8.12：正常启动 Android（不是 recovery、第三方 Recovery，也不是 v0.3.0 发布版）时屏幕上不出现文字：
+    # 内核不建 DRM 客户端、EFI stub 不打字；boot.img 里已有的键照它的
+    if not entry and event not in ("recovery", "menu-recovery", "fox"):
+        if not has_drm:
+            t.append("drm_client_lib.active=")
+        if not has_quiet:
+            t.append("quiet")
     return " ".join(t)
 
 

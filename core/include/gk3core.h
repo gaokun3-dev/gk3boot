@@ -700,6 +700,10 @@ typedef struct {
                                  * 与ro.serialno，recovery里也一样）；NULL不加，由Android侧的serialno.rc决定 */
     bool force_normal_boot;     /* androidboot.force_normal_boot=1：boot镜像带recovery时的正常启动（first stage init
                                  * 见到它才切进first_stage_ramdisk/，否则进recovery）。base里的同名键总是去掉 */
+    bool quiet_screen;          /* 正常启动Android时屏幕上不出现文字，留着gk3boot画的开机Logo（规格8.12）：
+                                 * drm_client_lib.active=（值留空）：内核不建任何DRM客户端，没有fbdev与fbcon，msm沿用固件
+                                 * 画面直到SurfaceFlinger第一次用显示；quiet：EFI stub不在固件控制台上打字（它只认这个开关），
+                                 * 内核控制台只打警告以上（dmesg照样完整）。base里已有的键照base的，不再追加 */
 } gk3_android_args;
 
 /* Android 交接用：base 里已有的同名键先删掉（避免重复；不再传的 androidboot.gk3boot.entry 也删），再按结构体里的
@@ -761,6 +765,33 @@ gk3_err gk3_ramdisk_unpack(const uint8_t *in, size_t len, void *work, gk3_rd_sin
  * "没有"，*found只是出错之前见到的。comp可为NULL（GK3_EMAGIC时不写）。 */
 gk3_err gk3_ramdisk_scan(const uint8_t *in, size_t len, void *work, unsigned want, unsigned *found,
                          gk3_rd_comp *comp);
+
+/* ------------------------------------------------------------------ 开机Logo（ACPI BGRT，规格8.12） */
+
+/* 固件开机时画的Logo，按ACPI的Boot Graphics Resource Table。 */
+typedef struct {
+    const uint8_t *bmp;         /* BGRT指向的BMP文件 */
+    uint32_t bmp_len;           /* BMP文件头里的文件大小（已核对：54…64 MiB） */
+    uint32_t x, y;              /* 固件画它的位置（左上角，像素） */
+    unsigned count;             /* XSDT列出的BGRT张数 */
+    unsigned index;             /* 用的是其中第几张（1起）；没有合格的为0 */
+} gk3_bgrt;
+
+/* 经ACPI 2.0的RSDP（固件配置表里的那一项；NULL表示没有）找BGRT：RSDP、XSDT、BGRT都先核对签名、长度与校验和再用
+ * 其中的字段。XSDT里的每一张BGRT都核对（版本1、类型0即BMP、没有旋转、图片以"BM"开头、文件大小合理），用最后一张
+ * 合格的：MateBook E Go先列平台静态表里的一张（标着旋转），最后才是开机Logo驱动装的那一张。
+ * 返回GK3_OK；RSDP或XSDT不可用返回GK3_ENOENT/GK3_EMAGIC/GK3_ECRC/GK3_ERANGE，没有BGRT返回GK3_ENOENT，
+ * 都不合格时返回最后一张的原因（GK3_EVERSION版本、GK3_EINVAL类型或旋转、GK3_EMAGIC图片不是BMP、GK3_ECRC、
+ * GK3_ERANGE）。*out的count在任何情况下都填。只读给出的内存，主机测试用自己拼的表。 */
+gk3_err gk3_bgrt_find(const uint8_t *rsdp, gk3_bgrt *out);
+
+/* BMP（BITMAPINFOHEADER及以后的信息头，不压缩，24或32位，自下而上或自上而下）的宽与高。宽高都在1…8192之内、
+ * 像素数据整个落在len之内才返回GK3_OK；其他格式GK3_EINVAL，越界GK3_ERANGE，不是"BM"开头GK3_EMAGIC。 */
+gk3_err gk3_bmp_size(const uint8_t *bmp, size_t len, uint32_t *w, uint32_t *h);
+
+/* 解成w*h个像素、从上到下逐行：每个像素4字节，依次为蓝、绿、红、0，与EFI_GRAPHICS_OUTPUT_BLT_PIXEL相同。
+ * px_count小于w*h时返回GK3_ENOSPC；其余检查同gk3_bmp_size。 */
+gk3_err gk3_bmp_decode(const uint8_t *bmp, size_t len, uint8_t *px, size_t px_count);
 
 /* EFI LoadOptions：ASCII → UCS-2（含结尾 NUL）。非 ASCII 返回 GK3_EINVAL。out_chars 含 NUL。 */
 gk3_err gk3_ascii_to_ucs2(const char *s, uint16_t *out, size_t out_chars);

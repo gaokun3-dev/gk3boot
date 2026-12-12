@@ -89,9 +89,10 @@ $(B)/boot/font_gen.h: $(GK3)/efi/boot/mkfont.py $(GK3)/efi/boot/menu.c
 	@mkdir -p $(dir $@)
 	python3 $< $(UNIFONT) $(GK3)/efi/boot/menu.c > $@.tmp && mv $@.tmp $@
 $(B)/boot/menu.o: $(B)/boot/font_gen.h $(GK3)/efi/boot/menu.h
-$(B)/boot/gk3boot.o: $(GK3)/efi/boot/menu.h
+$(B)/boot/gk3boot.o: $(GK3)/efi/boot/menu.h $(GK3)/efi/boot/logo.h
+$(B)/boot/logo.o: $(GK3)/efi/boot/logo.h
 
-$(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(B)/boot/menu.o $(LIB_OBJ) $(BOOTLIB_OBJ) $(CORE_OBJ)
+$(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(B)/boot/menu.o $(B)/boot/logo.o $(LIB_OBJ) $(BOOTLIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 # 第一级：版本串同 BOOT_VERSION（同一提交构建），二进制里有 ASCII 标记 "gk3boot-stage1 <版本>"（postinstall 据此校验）。

@@ -69,6 +69,7 @@ void test_realmisc(void);
 void test_s2(void);
 void test_keys(void);
 void test_smbios(void);
+void test_bgrt(void);
 void test_ramdisk(void);
 
 #endif
