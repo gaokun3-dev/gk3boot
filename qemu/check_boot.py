@@ -276,9 +276,15 @@ def main():
         has(lg, r"^handoff: dtb \d+ bytes installed as config table @0x[0-9a-f]+ \(replaced 0x[1-9a-f][0-9a-f]*\)$",
             "固件（acpi=off）自己先装了一张 DTB 表，gk3boot 的把它换掉")
     print("串口输出（内核 EFI stub）：")
-    has(s, r"EFI stub: Loaded initrd from LINUX_EFI_INITRD_MEDIA_GUID device path", "stub 从 LoadFile2 拿到 initrd")
-    has(s, r"EFI stub: Using DTB from configuration table", "stub 用的是配置表里的 DTB")
-    has(s, r"EFI stub: Exiting boot services", "stub 自己 ExitBootServices（gk3boot 没有越俎代庖）")
+    if "quiet" in tokens(want):
+        # 规格 8.12：正常启动 Android 时 cmdline 带 quiet，EFI stub 的 efi_info 一行不打。initrd、DTB 的通路改由上面
+        # ESP 日志的 handoff 行与下面 /init 打出的标记判；不带 quiet 的 recovery、执行端、第三方 Recovery 场景照样判 stub
+        # 的这三行（同一个 gk3_linux_boot）
+        ok(not re.search(r"EFI stub: ", s), "cmdline 带 quiet：EFI stub 一行不打（规格 8.12）")
+    else:
+        has(s, r"EFI stub: Loaded initrd from LINUX_EFI_INITRD_MEDIA_GUID device path", "stub 从 LoadFile2 拿到 initrd")
+        has(s, r"EFI stub: Using DTB from configuration table", "stub 用的是配置表里的 DTB")
+        has(s, r"EFI stub: Exiting boot services", "stub 自己 ExitBootServices（gk3boot 没有越俎代庖）")
     print("串口输出（测试 initramfs 的 /init）：")
     has(s, r"^GK3-INIT hello from the fixture initramfs", "内核起来、跑到了 initramfs 的 /init")
     mm = has(s, r"^GK3-INIT cmdline=(.*)$", "/init 打出 /proc/cmdline")
