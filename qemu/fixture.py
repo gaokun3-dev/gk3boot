@@ -948,7 +948,8 @@ def cmd_misc(a):
       merging    VAB merge_status=MERGING（源槽 _a）+ _b 15/0 未成功（不可启动）、_a 14/1 已成功 → 守卫：不许回落到 _a
       bcb-bootloader-migrated  BCB = bootonce-bootloader（adb reboot bootloader）+ 已迁移的记录（S7c：进执行端 why=bootloader）
       bootloop   已迁移的记录、boot_streak = ok_streak = 5（已确认的 _a 连续 5 次没开机完成）、BCB 空（S7c：why=bootloop）
-      bcab-bad   原样，只是 BCAB 的 CRC 坏了（第二级按提示槽启动、不写 BCAB，规格 P11 的 last_slot）"""
+      bcab-bad   原样，只是 BCAB 的 CRC 坏了（第二级按提示槽启动、不写 BCAB，规格 P11 的 last_slot）
+      both-ok    _a 15/1/已成功、_b 14/1/已成功（两槽都能启动：_a 的 boot_x 坏了时换到 _b，规格 8.7）"""
     m = bytearray(open(MISC_VEC, "rb").read())
     bc = m[2048:2080]
     v = a.variant
@@ -967,6 +968,8 @@ def cmd_misc(a):
         m[8192:10240] = gk3_record(migrated=True, streak=5, ok_streak=5)
     elif v == "bcab-bad":
         pass
+    elif v == "both-ok":
+        struct.pack_into("<HH", bc, 12, bcab_slot(15, 1, True), bcab_slot(14, 1, True))
     elif v in ("bcb-wipe", "bcb-wipe-migrated"):
         m[0:2048] = bcb_recovery("--wipe_data", "--reason=MasterClearConfirm", "--locale=zh-CN")
         if v == "bcb-wipe-migrated":

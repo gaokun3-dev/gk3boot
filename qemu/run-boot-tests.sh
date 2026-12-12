@@ -44,6 +44,12 @@
 #   exec-missing     同 bcb-dispatch，BCB 换成 bootonce-bootloader
 #   hint-last-slot   BCAB 的 CRC 坏了、记录的 last_slot = b → 按提示槽 _b 启动、不写 BCAB（规格 P11）
 #
+# boot_x 损坏（规格 8.7）：只对内容错误换槽，读取错误不写 BCAB；两槽都能启动（misc 变体 both-ok）：
+#   boot-corrupt-switch  boot_a 的 SHA1(id) 不对 → BCAB 里 _a 标不可启动（15/0）、事件 boot_corrupt → 启动 _b（event=fallback）
+#   boot-ioerr           blkdebug 让 boot_a 整份读出 EIO → 不标不可启动、不换槽 → fail-open；misc 逐字节不变
+#   boot-corrupt-trial   试启动版本遇到 boot_a 内容损坏 → 不写 BCAB，标试启动失败（aux 7）并冷复位 → 第一级加载当前版本 →
+#                        它标 _a 不可启动、启动 _b（同一次 QEMU 里两次开机）
+#
 # recovery放在boot里（BOARD_USES_RECOVERY_AS_BOOT）：boot_a的ramdisk多出first_stage_ramdisk/与system/bin/recovery：
 #   rab-normal       动作模式、BCB空 → 正常启动，cmdline最后多一项androidboot.force_normal_boot=1；首跑迁移那一次留一份日志
 #   rab-recovery     gk3.dispatch=1、已迁移记录、wipe BCB：#1–#3不加force_normal_boot启动boot_a（= recovery），BCB原样、
@@ -103,6 +109,7 @@ SCEN=("$@")
 if [ ${#SCEN[@]} -eq 0 ]; then
     SCEN=(linux-a linux-b force-a strictnx espfull badsha miscerr
           action-normal action-tries bcb-present vab-merging bcb-dispatch migrate exec-missing hint-last-slot
+          boot-corrupt-switch boot-ioerr boot-corrupt-trial
           rab-normal rab-recovery
           menu-poweroff
           s1-cur s1-options s1-trial-ok s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
@@ -150,7 +157,7 @@ $FX mkbootimg --kernel "$C/vmlinuz" --ramdisk "$P/initramfs.cpio.gz" --dtb "$P/d
 # boot_a的recovery-as-boot版：base cmdline里故意带一个force_normal_boot（gk3_cmdline_android总是去掉它，要时再加）
 $FX mkbootimg --kernel "$C/vmlinuz" --ramdisk "$P/initramfs-rab.cpio.gz" --dtb "$P/dtb-a.dtb" \
     --cmdline "$CL_A androidboot.force_normal_boot=1" --name linux-a-rab --out "$P/linux-a-rab.img" || exit 1
-for v in b-active b-try3 bcb-wipe bcb-wipe-migrated merging bcb-bootloader-migrated bootloop bcab-bad; do
+for v in b-active b-try3 bcb-wipe bcb-wipe-migrated merging bcb-bootloader-migrated bootloop bcab-bad both-ok; do
     $FX misc --variant $v --out "$P/misc-$v.bin" || exit 1
 done
 
@@ -655,6 +662,57 @@ EOF
                --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK")
             M=(--rec-streak 1 --rec-flags 1 --rec-events 1 --rec-event migrated:-:1 --s2 last=2 --s2 cur="$V")
             act_run "$s" "$d" 1; } ;;
+    boot-corrupt-switch)
+        say "boot-corrupt-switch：boot_a 内容损坏（SHA1(id)）→ _a 标不可启动、事件 boot_corrupt → 启动 _b"
+        s1fresh "$d" "" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-both-ok.bin" --corrupt-a && {
+            Q=(--machine-opts acpi=off)
+            C=(--kind linux --bootimg "$P/linux-b.img" --slot b --event fallback --streak 1
+               --decision "boot slot=_a active=_a fallback=0"
+               --log-has '^note: boot_a content error \(boot_a: SHA1\(id\) MISMATCH: .*\): _a marked unbootable, event boot_corrupt \(aux 2\); selected again: boot slot=_b active=_a fallback=1 '
+               --log-has '^misc: wrote \+0x800: _a marked unbootable \(read back OK, crc OK; '
+               --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK")
+            # 事件：boot_corrupt（_a，aux 2 = SHA-1）、首跑迁移、回落（_b，aux = active _a）
+            M=(--bcab "a=15/0 b=14/1/ok" --rec-streak 1 --rec-flags 0x3 --rec-events 3 --rec-event fallback:b:0
+               --rec-has-event boot_corrupt:a:2 --s2 last=2)
+            act_run "$s" "$d" 1; } ;;
+    boot-ioerr)
+        say "boot-ioerr：boot_a 整份读出 EIO（blkdebug）→ 不标不可启动、不换槽 → fail-open；misc 逐字节不变"
+        s1fresh "$d" "gk3.menupick=poweroff" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-both-ok.bin" && {
+            # boot_a 在 LBA 681984 起（fixture.py 的 LAYOUT）；注入点在内核段里（分区内 LBA 8000），避开 PartitionDxe
+            # 在分区开头探分区表的几处；头（前 4 KiB）照常读得到
+            ba=$(python3 -c 'import json,sys;print(next(p["first"] for p in json.load(open(sys.argv[1]))["parts"] if p["name"]=="boot_a"))' "$d/manifest.json")
+            printf '[inject-error]\nevent = "read_aio"\nerrno = "5"\nsector = "%d"\n' $((ba + 8000)) > "$d/blkdebug.cfg"
+            Q=(--blkdebug "$d/blkdebug.cfg")
+            C=(--kind failopen --stage boot --decision "boot slot=_a active=_a fallback=0"
+               --log-has '^!! FAIL-OPEN at boot: read boot_a \([0-9]+ bytes\): .* \(read error: slot _a NOT marked unbootable\)$')
+            M=(--unchanged)
+            act_run "$s" "$d" 1; } ;;
+    boot-corrupt-trial)
+        say "boot-corrupt-trial：试启动版本 0.4.1 遇到 boot_a 内容损坏 → 不写 BCAB、标试启动失败（aux 7）、复位 →"
+        say "  第一级加载当前版本 → 它标 _a 不可启动、启动 _b"
+        s1fresh "$d" "" --s2-dir 0.4.1=real --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --misc "$P/misc-both-ok.bin" --corrupt-a && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-trial 0.4.1 --s2-state pending --s2-left 3 --s2-slot a \
+                --s2-req-id 8888888888888888 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            t "两次开机、各留一份日志" test "$(wc -l < "$d/newlogs-1.txt")" = 2 || r=1
+            $FX esp-get "$d/disk.img" "$d/manifest.json" "$(sort -V "$d/newlogs-1.txt" | head -1)" "$d/log-1a.txt" || r=1
+            t "第 1 次（试启动版本 0.4.1）：boot_a 内容错误 → 不写 BCAB、标试启动失败、冷复位" sh -c "
+                grep -q '^load_options: \".*gk3.ver=0.4.1 gk3.trial=1\"\$' '$d/log-1a.txt' &&
+                grep -q '^note: boot_a content error (boot_a: SHA1(id) MISMATCH: .*) seen by the trial version 0.4.1: BCAB NOT written; marking the trial failed (aux 7) and restarting' '$d/log-1a.txt' &&
+                grep -q '^gk3boot.result=trial-failed ' '$d/log-1a.txt' && ! grep -q '^misc: wrote' '$d/log-1a.txt'" || r=1
+            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode action --streak 1 \
+                --load-options "$(s1opts "" "$V" 0)" --bootimg "$P/linux-b.img" --slot b --event fallback \
+                --log-has '^note: boot_a content error .*: _a marked unbootable, event boot_corrupt \(aux 2\); selected again: boot slot=_b ' \
+                --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK" || r=1
+            # 事件：s2_trial_failed（_a，aux 7）、boot_corrupt（_a，aux 2）、首跑迁移、回落（_b）
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=15/0 b=14/1/ok" \
+                --rec-streak 1 --rec-flags 0x3 --rec-events 4 --rec-event fallback:b:0 --rec-has-event s2_trial_failed:a:7 \
+                --rec-has-event boot_corrupt:a:2 --s2 state=failed --s2 trial=0.4.1 --s2 left=0 --s2 cur="$V" \
+                --s2 last=2 || r=1
+            [ $r = 0 ]; } ;;
     rab-normal)
         say "rab-normal：boot_a是recovery-as-boot结构、BCB空 → 正常启动，cmdline带androidboot.force_normal_boot=1"
         s1fresh "$d" "" --boot-a "$P/linux-a-rab.img" --boot-b "$P/linux-b.img" && {

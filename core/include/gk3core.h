@@ -358,6 +358,13 @@ typedef enum {
     GK3_EV_S2_FALLBACK,     /* 16 第二级不是按记录直接加载的：slot = 0xFF，aux = GK3_S1W_EV_AUX(gk3.s1why)；第二级追加 */
 } gk3_ev_code;
 
+/* 事件 GK3_EV_BOOT_CORRUPT（slot = 损坏的槽）的 aux：第二级读 boot_x 时发现的内容错误（规格 8.7） */
+#define GK3_BOOTC_HEADER  1u  /* 头解析失败、头版本不是 2、total_size 不合理 */
+#define GK3_BOOTC_ID      2u  /* 按头算出的 SHA-1(id) 与头里的不符 */
+#define GK3_BOOTC_KERNEL  3u  /* 内核段不是 PE */
+#define GK3_BOOTC_RAMDISK 4u  /* 没有 ramdisk */
+#define GK3_BOOTC_DTB     5u  /* dtb 段不是有效的 FDT */
+
 #define GK3_REC_F_MIGRATED    0x1u
 #define GK3_REC_F_IN_FALLBACK 0x2u  /* 上一次是回落启动：回落只在"进入"的那一次记事件、写 ESP 日志 */
 #define GK3_REC_F_CLEAN_POWEROFF 0x4u /* 停用：旧的"Windows 为默认时从 Android 关机"（旧 HAL 的 on shutdown 写） */

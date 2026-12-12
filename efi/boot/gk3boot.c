@@ -486,10 +486,16 @@ static struct {
     uint8_t hdr[4096];
     unsigned slot;
     unsigned rd_known, rd_found; /* ramdisk里的GK3_RD_*：已知有没有的项 / 见到的项（boot_has） */
+    bool read_err;             /* 最近一次 load_boot 失败是读取错误（否则是内容错误，规格 8.7） */
+    uint32_t bad;              /* 内容错误的原因码（GK3_BOOTC_*，事件 boot_corrupt 的 aux） */
 } boot;
 
 /* 读 boot_<slot> 整份、校验 SHA1(id)、内核是 PE、有 ramdisk、dtb 是 FDT。成功返回 NULL；失败返回原因（静态缓冲），
- * 已分配的镜像缓冲释放掉。Android 与执行端共用（§4.4.1：执行端用同一个 boot_x 里的内核）。 */
+ * 已分配的镜像缓冲释放掉。Android 与执行端共用（§4.4.1：执行端用同一个 boot_x 里的内核）。
+ * 失败分两类（规格 8.7），记在 boot.read_err / boot.bad：
+ *   内容错误：头解析失败、头版本不是 2、total_size 不合理、SHA1(id) 不符、内核不是 PE、没有 ramdisk、FDT 无效 ——
+ *             boot_x 里的数据本身已损坏，可以把这一槽标成不可启动、换另一槽；
+ *   读取错误：GPT 里没有 boot_x、分配内存失败、读头或读整份时的 I/O 错误 —— 可能只是这一次的故障，不能据此写 BCAB。 */
 static const char *load_boot(unsigned slot)
 {
     static char why[300];
@@ -497,6 +503,8 @@ static const char *load_boot(unsigned slot)
     char name[8] = "boot_a", hx[48], want[48];
     name[5] = (char)('a' + slot);
     boot.rd_known = boot.rd_found = 0;
+    boot.read_err = true;
+    boot.bad = 0;
     if (boot.img) {
         gk3_free_pages(boot.img, boot.img_len);
         boot.img = NULL;
@@ -518,6 +526,9 @@ static const char *load_boot(unsigned slot)
     }
     gk3_memcpy(boot.hdr, h, 4096);
     gk3_free_pages(h, 4096);
+    /* 从这里起，除了分配内存与读整份镜像，失败都是内容错误 */
+    boot.read_err = false;
+    boot.bad = GK3_BOOTC_HEADER;
     e = gk3_bootimg_parse(boot.hdr, sizeof(boot.hdr), pbytes, &boot.b);
     if (e) {
         gk3_snprintf(why, sizeof(why), "%s header: %s (first bytes %02x %02x %02x %02x)", name, gk3_strerror(e),
@@ -540,11 +551,13 @@ static const char *load_boot(unsigned slot)
 
     boot.img_len = (size_t)((b->total_size + bs - 1) / bs * bs);
     if (!(boot.img = gk3_alloc_pages(boot.img_len))) {
+        boot.read_err = true;
         gk3_snprintf(why, sizeof(why), "alloc %llu", (unsigned long long)boot.img_len);
         return why;
     }
     uint64_t t = gk3_ticks();
     if (disk.dev.read(disk.dev.ctx, p.first_lba, (uint32_t)(boot.img_len / bs), boot.img)) {
+        boot.read_err = true;
         gk3_snprintf(why, sizeof(why), "read %s (%llu bytes): %s", name, (unsigned long long)boot.img_len,
                      gk3_efi_strerror(disk.ctx.last_err));
         goto bad;
@@ -555,9 +568,8 @@ static const char *load_boot(unsigned slot)
     e = gk3_bootimg_verify_id(b, boot.img, boot.img_len, got);
     uint64_t us_s = gk3_us_since(t);
     hex_str(got, 20, hx, sizeof(hx));
-    /* §4.3.3：SHA1 不对时完整版会换另一个可启动的槽（不写 misc）、两个都坏走 H1；这一版 Android 路径直接 fail-open
-     * —— 直连条目启动的是 ESP 上那份内核，效果上就是 H1 */
     if (e) {
+        boot.bad = GK3_BOOTC_ID;
         gk3_snprintf(why, sizeof(why), "%s: SHA1(id) MISMATCH: header %s, computed %s", name, want, hx);
         goto bad;
     }
@@ -565,11 +577,13 @@ static const char *load_boot(unsigned slot)
 
     const uint8_t *k = boot.img + b->kernel_off, *d = boot.img + b->dtb_off;
     if (k[0] != 'M' || k[1] != 'Z') {
+        boot.bad = GK3_BOOTC_KERNEL;
         gk3_snprintf(why, sizeof(why), "%s: kernel is not a PE image (%02x %02x)", name, k[0], k[1]);
         goto bad;
     }
     gk3_logf("%s: kernel %s\n", name, !gk3_memcmp(k + 4, "zimg", 4) ? "EFI zboot PE" : "PE (EFI stub)");
     if (!b->ramdisk_size) {
+        boot.bad = GK3_BOOTC_RAMDISK;
         gk3_snprintf(why, sizeof(why), "%s: no ramdisk", name);
         goto bad;
     }
@@ -577,11 +591,13 @@ static const char *load_boot(unsigned slot)
     uint32_t fdt_magic = (uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
     uint32_t fdt_size = (uint32_t)d[4] << 24 | (uint32_t)d[5] << 16 | (uint32_t)d[6] << 8 | d[7];
     if (b->dtb_size < 40 || fdt_magic != 0xd00dfeedu || fdt_size > b->dtb_size || fdt_size < 40) {
+        boot.bad = GK3_BOOTC_DTB;
         gk3_snprintf(why, sizeof(why), "%s: dtb is not a valid FDT (magic %08x size %u / %u)", name, fdt_magic,
                      fdt_size, b->dtb_size);
         goto bad;
     }
     boot.slot = slot;
+    boot.bad = 0;
     return NULL;
 bad:
     gk3_free_pages(boot.img, boot.img_len);
@@ -989,6 +1005,90 @@ static gk3_pick menu_pick(void)
     return p;
 }
 
+/* ------------------------------------------------------------------ 2'''. boot_x 损坏时换槽（规格 8.7，P10） */
+
+static bool g_bcab_dirty;              /* 8.7 标了不可启动：即使没扣 tries 也要写 BCAB */
+
+/* 选中的槽要启动 / 进执行端：g_slot 与 g_event */
+static void set_slot(const gk3_sel *s)
+{
+    if (opt.force_slot >= 0) {
+        g_slot = (unsigned)opt.force_slot;
+        g_event = "forced";
+        return;
+    }
+    g_slot = s->kind == GK3_SEL_BCAB_INVALID ? g_hint : s->slot;
+    g_event = s->kind == GK3_SEL_BOOT && s->fallback ? "fallback" : s->kind == GK3_SEL_BCAB_INVALID ? "bcab_invalid"
+                                                                                                  : "none";
+}
+
+/* 观察模式：只说会怎么做（boot_x 读进来的缓存 step_boot 照样用） */
+static void would_check_boot(const gk3_sel *s)
+{
+    const char *e = have_boot(s->slot);
+    if (!e)
+        return;
+    if (boot.read_err)
+        gk3_logf("would (action): boot_%c read error (%s): fail-open, slot NOT marked unbootable\n", 'a' + s->slot, e);
+    else
+        gk3_logf("would (action): boot_%c content error (%s): %s (NOT done)\n", 'a' + s->slot, e,
+                 s1.via && s1.trial ? "mark the trial version failed (aux 7) and restart, BCAB untouched"
+                                    : "mark it unbootable (event boot_corrupt), select the slot again");
+}
+
+/* 动作模式、不强制槽、不是第三方 recovery：选中槽的 boot_x 先整份读进来（step_boot 复用这份缓存）。
+ *   读取错误：不标记、不换槽，fail-open —— 可能只是这一次的故障，BCAB 里的标记却是持久的；
+ *   内容错误、这次是试启动版本：不写 BCAB（新第二级若判断有误，第一级回到当前版本也撤不回 BCAB 里的标记），
+ *     把试启动标成失败并写回、冷复位，由第一级加载当前版本、按同样的规则重新判断；写不进去就 fail-open；
+ *   内容错误：记事件 boot_corrupt、在 BCAB 副本里把这一槽标成不可启动（SetSlotAsUnbootable）、重新选槽，
+ *     要写 BCAB（即使没扣 tries）。另一槽也是内容错误 → 同样标不可启动，按"两槽都不可启动"处理；
+ *     另一槽是读取错误 → 不标，照常往下走（写 BCAB 后 step_boot 再读，仍失败则 fail-open）。 */
+static void check_boot(uint8_t *copy, uint8_t merge, gk3_sel *s)
+{
+    char hx[80];
+    if (s->kind != GK3_SEL_BOOT)
+        return;
+    const char *e = have_boot(s->slot);
+    if (!e)
+        return;
+    unsigned bad = s->slot;
+    if (boot.read_err)
+        fail_open("boot", "%s (read error: slot _%c NOT marked unbootable)", e, 'a' + bad);
+    if (s1.via && s1.trial) {
+        notable("boot_%c content error (%s) seen by the trial version %s: BCAB NOT written; marking the trial failed "
+                "(aux 7) and restarting so that the current version decides", 'a' + bad, e, s1.ver[0] ? s1.ver : "?");
+        if (!gk3_s1_trial_failed(g_rec, GK3_S2F_BOOT_CORRUPT))
+            fail_open("boot", "%s (trial version, but the GK3 record holds no pending trial to mark failed)", e);
+        if (rec_write("trial-failed"))
+            fail_open("boot", "%s (trial version, and marking the trial failed could not be written)", e);
+        gk3_logf("gk3boot.result=trial-failed t=%llu ms; ResetSystem(EfiResetCold)\n", MS());
+        gk3_log_close(&g_log);
+        gk3_rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
+        for (;;)
+            gk3_bs->Stall(1000000);
+    }
+    gk3_rec_event_add(g_rec, GK3_EV_BOOT_CORRUPT, (uint8_t)bad, boot.bad);
+    gk3_bcab_set_unbootable(copy, bad);
+    g_bcab_dirty = true;
+    gk3_select_slot(copy, g_hint, merge, s);
+    hex_str(copy, 32, hx, sizeof(hx));
+    notable("boot_%c content error (%s): _%c marked unbootable, event boot_corrupt (aux %u); selected again: %s slot=_%c "
+            "active=_%c fallback=%u (bcab %s)", 'a' + bad, e, 'a' + bad, boot.bad, selk[s->kind], 'a' + s->slot,
+            'a' + s->active, s->fallback, hx);
+    if (s->kind != GK3_SEL_BOOT || !(e = have_boot(s->slot)))
+        return;
+    if (boot.read_err) {
+        notable("boot_%c read error (%s): not marked; trying it again after writing BCAB", 'a' + s->slot, e);
+        return;
+    }
+    gk3_rec_event_add(g_rec, GK3_EV_BOOT_CORRUPT, (uint8_t)s->slot, boot.bad);
+    gk3_bcab_set_unbootable(copy, s->slot);
+    notable("boot_%c content error too (%s): _%c marked unbootable, event boot_corrupt (aux %u); neither slot is "
+            "bootable", 'a' + s->slot, e, 'a' + s->slot, boot.bad);
+    s->kind = GK3_SEL_NOSLOT;
+    s->decremented = false;
+}
+
 /* ------------------------------------------------------------------ 2'. step_misc */
 
 static void step_misc(void)
@@ -1081,19 +1181,15 @@ static void step_misc(void)
             gk3_logf("would (action): no misc write (slot already successful)\n");
         }
         gk3_logf("would (action): GK3 boot_streak +1 (NOT written)\n");
+        if (opt.force_slot < 0 && !g_fox && s.kind == GK3_SEL_BOOT)
+            would_check_boot(&s);
     }
 
     /* 要启动 / 进执行端的槽 */
-    if (opt.force_slot >= 0) {
-        g_slot = (unsigned)opt.force_slot;
-        g_event = "forced";
+    set_slot(&s);
+    if (opt.force_slot >= 0)
         gk3_logf("slot: _%c (forced by gk3.slot; decision above is %s _%c)\n", 'a' + g_slot, selk[s.kind],
                  'a' + s.slot);
-    } else {
-        g_slot = s.kind == GK3_SEL_BCAB_INVALID ? g_hint : s.slot;
-        g_event = s.kind == GK3_SEL_BOOT && s.fallback ? "fallback" : s.kind == GK3_SEL_BCAB_INVALID ? "bcab_invalid"
-                                                                                                    : "none";
-    }
 
     /* gk3.initrd 给了：进入第三方 recovery（TWRP/OrangeFox）。
      *
@@ -1130,6 +1226,10 @@ static void step_misc(void)
 
         gk3_memset(&dp, 0, sizeof(dp));
         rec_prepare(m);
+        if (opt.force_slot < 0) {
+            check_boot(copy, merge, &s);           /* 规格 8.7：可能换槽、标不可启动，或 fail-open / 复位 */
+            set_slot(&s);
+        }
         gk3_memcpy(rec_save, g_rec, GK3_REC_SIZE);
         gk3_pick pick = g_menu ? menu_pick() : GK3_PICK_ANDROID;
         switch (pick) {
@@ -1267,18 +1367,24 @@ static void step_misc(void)
     }
 
     if (!opt.observe) {
-        /* 1) 扣 tries（§4.3.2-3）：写 → Flush → 读回比对；写不进去就不启动这一槽（没扣到 tries 的未确认槽可能一直起不来） */
-        if (s.decremented && opt.force_slot < 0) {
+        /* 1) 扣 tries（§4.3.2-3）、规格 8.7 的不可启动标记：写 → Flush → 读回比对；写不进去就不启动这一槽
+         *    （没扣到 tries 的未确认槽可能一直起不来） */
+        if ((s.decremented || g_bcab_dirty) && opt.force_slot < 0) {
             gk3_err e = misc_write(GK3_MISC_BCAB_OFF, copy, 32, back);
             if (!e && gk3_bcab_validate(back))
                 e = GK3_ECRC;
             if (e)
-                fail_open("misc-write", "BCAB _%c tries %u -> %u: %s (efi %s)", 'a' + s.slot, s.tries_before,
-                          s.tries_after, gk3_strerror(e), gk3_efi_strerror(disk.ctx.last_err));
+                fail_open("misc-write", "BCAB _%c tries %u -> %u%s: %s (efi %s)", 'a' + s.slot, s.tries_before,
+                          s.tries_after, g_bcab_dirty ? ", the other slot marked unbootable" : "", gk3_strerror(e),
+                          gk3_efi_strerror(disk.ctx.last_err));
             hex_str(back, 32, hx, sizeof(hx));
-            gk3_logf("misc: wrote +0x800: _%c tries %u -> %u (read back OK, crc OK; bcab %s)\n", 'a' + s.slot,
-                     s.tries_before, s.tries_after, hx);
-            if (!s.tries_after)
+            if (s.decremented)
+                gk3_logf("misc: wrote +0x800: _%c tries %u -> %u%s (read back OK, crc OK; bcab %s)\n", 'a' + s.slot,
+                         s.tries_before, s.tries_after, g_bcab_dirty ? ", the other slot marked unbootable" : "", hx);
+            else
+                gk3_logf("misc: wrote +0x800: _%c marked unbootable (read back OK, crc OK; bcab %s)\n",
+                         'a' + (s.slot ^ 1), hx);
+            if (s.decremented && !s.tries_after)
                 gk3_logf("misc: _%c now tries 0 and not successful = unbootable (the SetSlotAsUnbootable state); "
                          "unless Android marks it successful, the next boot falls back to _%c\n",
                          'a' + s.slot, 'a' + (s.slot ^ 1));
