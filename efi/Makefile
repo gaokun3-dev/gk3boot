@@ -1,6 +1,7 @@
 # gk3boot 的 UEFI 程序（aarch64 PE），在 scripts/gk3boot-build.Dockerfile 的容器里构建：
 #
-#   make -C efi                 → build/efi/{gk3boot,gk3probe,gk3probe-child,gk3-fake-android}.efi
+#   make -C efi                 → build/efi/{gk3boot,gk3boot-stage1,gk3probe,gk3probe-child,gk3-fake-*}.efi
+#                                  （gk3boot.efi 是第二级，gk3boot-stage1.efi 是装到 ESP 上 \EFI\gk3boot\gk3boot.efi 的第一级）
 #   make -C efi VERSION=<串>     探针里打印的版本（scripts/test-probe.sh 传 git 描述）
 #   make -C efi BOOT_VERSION=<串> gk3boot 的版本（进 androidboot.bootloader=gk3boot-<串>，
 #                                              只准 [A-Za-z0-9._+-]；scripts/test-boot.sh 传 scripts/version.sh 的版本串）
@@ -43,13 +44,17 @@ LIB_OBJ  := $(B)/lib/gk3efi.o
 BOOTLIB_OBJ := $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(B)/lib/gk3keys.o
 LIB_HDR  := $(wildcard $(GK3)/efi/lib/*.h)
 
-# 夹具用的假内核总是有；探针（S4）、入口（S5）的源码在才编
-PROGS    := $(B)/gk3-fake-android.efi $(B)/gk3-fake-windows.efi
+# QEMU 测试用的假内核与假第二级总是有；探针（S4）、入口（S5）、第一级的源码在才编
+PROGS    := $(B)/gk3-fake-android.efi $(B)/gk3-fake-windows.efi \
+            $(B)/gk3-fake-s2-print.efi $(B)/gk3-fake-s2-return.efi $(B)/gk3-fake-s2-reset.efi
 ifneq ($(wildcard $(GK3)/efi/probe/gk3probe.c),)
 PROGS    += $(B)/gk3probe.efi $(B)/gk3probe-child.efi
 endif
 ifneq ($(wildcard $(GK3)/efi/boot/gk3boot.c),)
 PROGS    += $(B)/gk3boot.efi
+endif
+ifneq ($(wildcard $(GK3)/efi/stage1/stage1.c),)
+PROGS    += $(B)/gk3boot-stage1.efi
 endif
 
 .PHONY: all clean check FORCE_BOOT_VERSION
@@ -88,6 +93,18 @@ $(B)/boot/gk3boot.o: $(GK3)/efi/boot/menu.h
 $(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(B)/boot/menu.o $(LIB_OBJ) $(BOOTLIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
+# 第一级：版本串同 BOOT_VERSION（同一提交构建），二进制里有 ASCII 标记 "gk3boot-stage1 <版本>"（postinstall 据此校验）。
+# 只链用到的 libgk3core 目标文件（不链全部 CORE_OBJ），PE 不超过 64 KiB（check 断言）
+S1_CORE_OBJ := $(addprefix $(B)/core/,util.o gpt.o blk.o bcb.o gk3rec.o s2.o)
+S1_MAX   := 65536
+$(B)/stage1/%.o: $(GK3)/efi/stage1/%.c $(LIB_HDR) $(GK3)/core/include/gk3core.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DGK3BOOT_VERSION='"$(BOOT_VERSION)"' -DGK3S1_ABI=1 -c $< -o $@
+$(B)/stage1/stage1.o: $(B)/boot/.version
+
+$(B)/gk3boot-stage1.so: $(B)/stage1/stage1.o $(LIB_OBJ) $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(S1_CORE_OBJ)
+	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
+
 $(B)/qemu/%.o: $(GK3)/qemu/%.c $(GK3)/efi/lib/gk3efi.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -114,6 +131,14 @@ $(B)/qemu/fake-windows.o: $(GK3)/qemu/fake-android.c $(GK3)/efi/lib/gk3efi.h
 $(B)/gk3-fake-windows.so: $(B)/qemu/fake-windows.o $(LIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
+# 假第二级（测第一级，qemu/run-boot-tests.sh 的 s1-*、legacy-*）：同一份源码编三份
+$(B)/qemu/fake-s2-print.o $(B)/qemu/fake-s2-return.o $(B)/qemu/fake-s2-reset.o: $(GK3)/qemu/fake-s2.c $(GK3)/efi/lib/gk3efi.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DGK3_FAKE_S2_MODE=$(if $(findstring print,$@),0,$(if $(findstring return,$@),1,2)) -c $< -o $@
+
+$(B)/gk3-fake-s2-%.so: $(B)/qemu/fake-s2-%.o $(LIB_OBJ) $(CORE_OBJ)
+	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
+
 $(B)/%.efi: $(B)/%.so
 	$(OBJCOPY) $(SECTIONS) --target efi-app-aarch64 --subsystem=10 $< $@
 
@@ -125,6 +150,11 @@ check: $(PROGS)
 	    objdump -p $$f | grep -q 'Magic.*020b' || { echo "✗ $$f 不是 PE32+"; exit 1; }; \
 	    echo "✓ $$(basename $$f)  $$(stat -c %s $$f) 字节  $$(sha256sum $$f | cut -c1-16)…"; \
 	done
+	@f=$(B)/gk3boot-stage1.efi; if [ -f $$f ]; then \
+	    n=$$(stat -c %s $$f); [ $$n -le $(S1_MAX) ] || { echo "✗ 第一级 $$n 字节，超过 $(S1_MAX)"; exit 1; }; \
+	    LC_ALL=C grep -qaF 'gk3boot-stage1 $(BOOT_VERSION)' $$f || { echo "✗ 第一级里没有标记 gk3boot-stage1 $(BOOT_VERSION)"; exit 1; }; \
+	    echo "✓ 第一级 $$n 字节（上限 $(S1_MAX)），标记 gk3boot-stage1 $(BOOT_VERSION)"; \
+	fi
 
 clean:
 	rm -rf $(B)

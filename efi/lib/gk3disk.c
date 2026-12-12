@@ -5,7 +5,7 @@
 const char *gk3_disk_open(gk3_disk *d, EFI_HANDLE esp_handle, bool writable)
 {
     static char why[200];
-    static char dp[1024];
+    static char *dp;                   /* 设备路径的文字（只进日志）；不放 .bss，理由同 gk3efi.c 的 line_get */
     UINTN n = 0, matches = 0;
     EFI_HANDLE *hs = NULL;
 
@@ -16,8 +16,12 @@ const char *gk3_disk_open(gk3_disk *d, EFI_HANDLE esp_handle, bool writable)
         return "own device path has no HD node";
     d->hd = hd;
     size_t prefix = (size_t)((const uint8_t *)hd - (const uint8_t *)esp);
-    gk3_dp_text(esp, dp, sizeof(dp));
-    gk3_logd("esp_dp: %s\n", dp);
+    if (!dp)
+        dp = gk3_alloc(1024);
+    if (dp) {
+        gk3_dp_text(esp, dp, 1024);
+        gk3_logd("esp_dp: %s\n", dp);
+    }
 
     EFI_STATUS st = gk3_handles(&gk3_guid_block_io, &n, &hs);
     if (EFI_ERROR(st)) {
@@ -34,9 +38,11 @@ const char *gk3_disk_open(gk3_disk *d, EFI_HANDLE esp_handle, bool writable)
             matches++;
             if (!d->bio) {
                 d->bio = b;
-                gk3_dp_text(dpn, dp, sizeof(dp));
-                gk3_logd("whole_disk: %s bs=%u last=%llu ro=%u\n", dp, b->Media->BlockSize,
-                         (unsigned long long)b->Media->LastBlock, b->Media->ReadOnly);
+                if (dp) {
+                    gk3_dp_text(dpn, dp, 1024);
+                    gk3_logd("whole_disk: %s bs=%u last=%llu ro=%u\n", dp, b->Media->BlockSize,
+                             (unsigned long long)b->Media->LastBlock, b->Media->ReadOnly);
+                }
             }
         }
     }

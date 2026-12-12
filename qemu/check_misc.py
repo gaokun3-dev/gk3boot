@@ -3,6 +3,7 @@
 
   check_misc.py BEFORE.bin AFTER.bin [--bcab 'a=14/1/ok b=15/2'] [--rec-streak N] [--rec-flags N]
                 [--rec-event fallback:a:1] [--rec-events N] [--rec-bcb-seen] [--unchanged]
+                [--s2 cur=V --s2 state=pending ...] [--s2-absent] [--s2-unchanged]
 
 只准动两处：BCAB 的槽位字段与 CRC（misc+2048 的 12–15、28–31 字节）、GK3 记录（misc+8192 起 2048 字节）。
 BCB（0–2047）、BCAB 其余字节、16 KiB 起的系统区（含 virtual_ab）一个字节都不能变。
@@ -17,7 +18,7 @@ fails = 0
 EV = {1: "fallback", 2: "boot_corrupt", 3: "bcb_dropped", 4: "wipe_failed", 5: "refused_merging", 6: "bootloop",
       7: "noslot", 8: "migrated", 9: "bcb_ignored",
       10: "default_reset", 11: "intent_dropped", 12: "to_windows", 13: "default_set",   # 10–13：S15双系统
-      14: "recovery_loop"}
+      14: "recovery_loop", 15: "s2_trial_failed", 16: "s2_fallback"}   # 15–16：两级加载
 
 
 def ok(cond, what):
@@ -55,7 +56,19 @@ def rec(m):
         if s:
             evs.append((s, EV.get(code, str(code)), slot, aux))
     return dict(valid=valid, flags=flags, streak=r[20], ok_streak=r[27], seq=seq, events=evs, dispatch=(r[23], r[25]),
-                bcb_seen=struct.unpack_from("<I", r, 356)[0], next=r[21], set_default=r[360], default_os=r[361])
+                bcb_seen=struct.unpack_from("<I", r, 356)[0], next=r[21], set_default=r[360], default_os=r[361],
+                s2=s2(r))
+
+
+def s2(r):
+    """第二级版本块（gk3core.h，384–528），独立解码：magic "GK3V"、layout、试启动状态 / 次数 / 槽、req_id、两个版本串"""
+    if struct.unpack_from("<I", r, 384)[0] != 0x56334B47 or r[388] < 1:
+        return None
+    def ver(o):
+        return bytes(r[o:o + 64]).split(b"\0")[0].decode("ascii", "replace")
+    return dict(layout=r[388], state={0: "none", 1: "pending", 2: "failed"}.get(r[389], "none"), left=r[390],
+                slot={0: "a", 1: "b"}.get(r[391], "any"), req="%016x" % struct.unpack_from("<Q", r, 392)[0],
+                trial=ver(400), cur=ver(464), last=r[528])
 
 
 def main():
@@ -75,6 +88,11 @@ def main():
     ap.add_argument("--rec-next", type=int, help="S15：偏移 21 的 next_kind（0 无 / 1 sdboot-menu / 3 windows）")
     ap.add_argument("--rec-set-default", type=int, help="S15：偏移 360 的 set_default 请求（0 无 / 1 windows / 2 android）")
     ap.add_argument("--rec-default-os", type=int, help="S15：偏移 361 的默认系统缓存（0 未知 / 1 android / 2 windows）")
+    ap.add_argument("--s2", action="append", default=[],
+                    help="第二级版本块的字段 = 值：cur trial state(none|pending|failed) left slot(a|b|any) req(16 位十六进制) "
+                         "last layout")
+    ap.add_argument("--s2-absent", action="store_true", help="版本块不在（s2_magic 不对）")
+    ap.add_argument("--s2-unchanged", action="store_true", help="版本块（384–528）逐字节不变")
     a = ap.parse_args()
     b, c = open(a.before, "rb").read(), open(a.after, "rb").read()
     ok(len(b) == len(c) == 65536, "两份都是 64 KiB")
@@ -144,6 +162,19 @@ def main():
     if a.rec_bcb_seen:
         crc = zlib.crc32(c[0:2048]) & 0xffffffff or 1
         ok(r["bcb_seen"] == crc, "bcb_seen = CRC32(BCB) = %08x" % crc)
+    if a.s2 or a.s2_absent or a.s2_unchanged:
+        print("  版本块：前 %s\n          后 %s" % (rec(b)["s2"], r["s2"]))
+    if a.s2_absent:
+        ok(r["s2"] is None, "版本块不在")
+    if a.s2_unchanged:
+        ok(b[8192 + 384:8192 + 529] == c[8192 + 384:8192 + 529], "版本块（384–528）逐字节不变")
+    if a.s2:
+        ok(r["valid"], "GK3 记录有效")
+        ok(r["s2"] is not None, "版本块在（magic GK3V、layout ≥ 1）")
+        for kv in a.s2:
+            k, v = kv.split("=", 1)
+            got = (r["s2"] or {}).get(k)
+            ok(str(got) == v, "版本块 %s = %s（得到 %s）" % (k, v, got))
 
 
 if __name__ == "__main__":

@@ -112,6 +112,7 @@ def main():
     ap.add_argument("--no-log", action="store_true", help="动作模式正常路径：这次启动 ESP 上没有新日志")
     ap.add_argument("--log-has", action="append", default=[], help="日志里必须有的行（正则，多次）")
     ap.add_argument("--oneshot", help="fail-open：期望写进 LoaderEntryOneShot、复位后进的直连条目")
+    ap.add_argument("--load-options", help="期望的 load_options 行（缺省 = manifest 里条目的 options；经第一级时它在后面加了 gk3.s1* 等键）")
     ap.add_argument("--force-normal-boot", action="store_true",
                     help="cmdline最后多一项androidboot.force_normal_boot=1（boot_x是recovery-as-boot结构的正常启动）")
     a = ap.parse_args()
@@ -149,7 +150,8 @@ def main():
     if lg:
         has(lg, r"^gk3boot %s  \(S5: observe \+ action modes" % re.escape(a.version), "版本串 %s" % a.version)
         has(lg, r"^watchdog: 120 s armed$", "看门狗 120 秒")
-        has(lg, r'^load_options: "%s"$' % re.escape(m.get("gk3boot_options", "")), "收到条目的 options")
+        lo = a.load_options if a.load_options is not None else m.get("gk3boot_options", "")
+        has(lg, r'^load_options: "%s"$' % re.escape(lo), "收到的 options：%s" % lo)
         has(lg, r"^mode: %s dispatch=" % a.mode, "%s模式" % ("动作" if action else "观察"))
     for pat in a.log_has:
         has(lg, pat, "日志里有 /%s/" % pat)

@@ -66,6 +66,31 @@
 # 启动菜单（efi/boot/menu.c；QEMU 里没有 PMIC 按不了音量键，用 gk3.menupick 当作选了某一项）：
 #   menu-windows  选 Windows → 入口直接链式加载 bootmgfw（不写 OneShot、不复位）→ 假 Windows 起来一次
 #   menu-poweroff 选关机 → 什么都不启动、QEMU 自己关掉
+#
+# 两级加载（第一级 efi/stage1/stage1.c；fixture.py mkdisk --layout s1|legacy）。外层 systemd-boot → 条目 → 第一级
+# → 版本目录里的第二级。第二级用本次构建的 gk3boot.efi（real）或假第二级 qemu/fake-s2.c（print / return / reset：
+# 先在串口上打出自己所在的目录与收到的 LoadOptions）。用真第二级的场景大多让它跑观察模式（测试条目 gk3-s1test.conf
+# 带 gk3.observe=1）：它不写 misc，misc 的变化就只来自第一级，而它的 ESP 日志里有第一级交来的 load_options。
+#   s1-cur              记录有当前版本 → 加载它（指针文件指着别的版本也不用）→ 动作模式启动 Android；版本块不变
+#   s1-options          测试条目带 gk3.slot=b 与伪造的 gk3.trial=1 → 原样转交 gk3.slot=b，伪造的键被去掉
+#   s1-trial-ok         登记文件 → 采纳、left 3→2、记录写回 → 试启动版本（gk3.trial=1）
+#   s1-trial-repeat     同一 id 已采纳 → 不重新采纳，只扣次数 2→1
+#   s1-trial-same       登记版本 = 当前版本 → 只记 id、不试启动
+#   s1-trial-return     试启动版本立即返回 → 同一次开机标失败（事件 15 aux 3）、改加载当前版本（gk3.s1why=trial_returned）
+#   s1-trial-reset      试启动版本立即冷复位 → 3 次后（left 用完，事件 15 aux 1）改用当前版本；第 5、6 次仍是当前版本，
+#                       记录里的失败版本不变
+#   s1-trial-missing    登记的版本目录不存在 → 立即标失败（事件 15 aux 5）
+#   s1-trial-nowrite    记录所在扇区写不进去（blkdebug）→ 这次不试启动；没有当前版本、没有指针 → 目录扫描跳过试启动版本
+#   s1-norecord-pointer 记录全零 → 按指针文件加载（gk3.s1why=no_cur,pointer），不扫描
+#   s1-norecord-scan    记录全零、没有指针 → 目录扫描按版本降序（0.10.0 > 0.9.0）
+#   s1-record-newer     记录的版本号是 2（以后的格式）+ 登记文件 → 不重建、不写，按指针文件加载；misc 逐字节不变
+#   s1-none             没有任何版本目录 → LoaderConfigTimeoutOneShot=menu-force → 冷复位 → systemd-boot 停在菜单上
+# legacy-*（0.3.0 布局，第二级是 v0.3.0 发布版：GK3_LEGACY_EFI 或 build/cache/legacy/）：
+#   legacy-migrate          旧入口条目（含计数用完的 b+0-3）照 postinstall 迁移后 → 改写的旧条目 → 第一级 → 新第二级试启动
+#   legacy-trial-reset      同上，新第二级换成立即冷复位的假第二级：第 1–3 次加载它，第 4–6 次按指针文件（迁移时写的
+#                           0.3.0）加载真实的 0.3.0（它的日志是 mode: action dispatch=on，来自保留的 options）；失败的版本
+#                           一直留在记录里；第 4 次之后删掉登记文件（冒充新 HAL 的收尾）
+#   legacy-trial-reset-scan 同上但没有指针文件：第 4–6 次目录扫描跳过失败的版本、加载 0.3.0
 set -uo pipefail
 cd "$(dirname "$0")/.."
 O=build/qemu-boot
@@ -83,7 +108,10 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           action-normal action-tries failopen-oneshot bcb-present vab-merging bcb-dispatch migrate exec-missing
           rab-normal rab-recovery
           dual-preset dual-next dual-pending dual-setdef dual-sdmenu
-          menu-windows menu-poweroff)
+          menu-windows menu-poweroff
+          s1-cur s1-options s1-trial-ok s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
+          s1-trial-missing s1-trial-nowrite s1-norecord-pointer s1-norecord-scan s1-record-newer s1-none
+          legacy-migrate legacy-trial-reset legacy-trial-reset-scan)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools)
     [ -n "${BOOTIMG:-}" ] && [ -f "$BOOTIMG" ] && SCEN=(real "${SCEN[@]}")
@@ -95,6 +123,7 @@ echo "▶ 构建 EFI（gnu-efi $(dpkg-query -W -f='${Version}' gnu-efi)，system
      "QEMU $(dpkg-query -W -f='${Version}' qemu-system-arm)，AAVMF $(dpkg-query -W -f='${Version}' qemu-efi-aarch64)）"
 make -s -C efi VERSION="${VERSION:-dev}" BOOT_VERSION="$BOOT_VERSION" 2>&1 | grep -v 'LOAD segment with RWX' || exit 1
 [ -f build/efi/gk3boot.efi ] || { echo "✗ 没有 gk3boot.efi"; exit 1; }
+[ -f build/efi/gk3boot-stage1.efi ] || { echo "✗ 没有 gk3boot-stage1.efi"; exit 1; }
 
 # ---------------------------------------------------------------- 准备：测试内核、initramfs、dtb、boot.img
 say "准备测试载荷"
@@ -131,6 +160,17 @@ done
 
 if [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ]; then
     $FX exec-initrd --img "$FBI_IMG" --modules "$FBI_MODULES" --out "$P/exec.initrd" || exit 1
+fi
+# legacy-*：v0.3.0 发布版的 gk3boot.efi（版本与 sha256 同 qemu/fetch-legacy-efi.sh）
+LEGACY=build/cache/legacy/gk3boot.efi
+LEGACY_SHA=279b2a5484c89b2b12e9bba2686bf72b2bb37530cf6e66e01c9da41a65791341
+if [ -n "${GK3_LEGACY_EFI:-}" ]; then
+    mkdir -p "$(dirname "$LEGACY")" && cp "$GK3_LEGACY_EFI" "$LEGACY"
+fi
+if [ -s "$LEGACY" ] && [ "$(sha256sum "$LEGACY" | cut -d' ' -f1)" = "$LEGACY_SHA" ]; then
+    echo "  旧版第二级：gk3boot 0.3.0 sha256=${LEGACY_SHA:0:16}…"
+else
+    echo "  旧版第二级：没有（legacy-* 场景会失败；宿主上跑 qemu/fetch-legacy-efi.sh，或给 GK3_LEGACY_EFI）"
 fi
 
 # ---------------------------------------------------------------- 一次运行
@@ -315,6 +355,66 @@ EOF
     BOOT_VERSION_RE=$(printf '%s' "$BOOT_VERSION" | sed 's/[.+]/\\&/g')
     return $rc
 }
+
+# ---------------------------------------------------------------- 两级加载（s1-*、legacy-*）
+S1OBS="gk3.observe=1 gk3.hold=1"
+LEGACY_OPTS="gk3.observe=0 gk3.hint=a gk3.dispatch=1"
+# s1opts 外层选项 版本目录 0|1 [s1why]：第一级交给第二级的 LoadOptions（gk3_s1_loadopts 的写法，这里独立拼一遍）
+s1opts() {
+    printf '%s%sgk3.s1=%s gk3.s1abi=1 gk3.ver=%s gk3.trial=%s%s' "$1" "${1:+ }" "$BOOT_VERSION" "$2" "$3" "${4:+ gk3.s1why=$4}"
+}
+# 串口里假第二级的那一行：fake_line 模式 版本目录 LoadOptions
+fake_line() { printf 'GK3-FAKE-S2 %s dir="\\EFI\\gk3boot\\%s\\" load_options="%s"' "$1" "$2" "$3"; }
+legacy_ok() {
+    [ -s "$LEGACY" ] && [ "$(sha256sum "$LEGACY" | cut -d' ' -f1)" = "$LEGACY_SHA" ] && return 0
+    echo "✗ 没有 v0.3.0 发布版的 gk3boot.efi（$LEGACY，sha256 $LEGACY_SHA）"
+    return 1
+}
+# 一次（可能含几次复位的）QEMU：s1_run 场景 目录 序号；用全局数组 Q（qemu_run 额外参数）。盘与变量库接着上一次用。
+# 盘的前后比对：misc 交给 check_misc.py，ESP 上只准多出第二级的日志（第一级不写 ESP）；最新的一份日志取到 log-<序号>.txt，
+# 去掉转义的串口文字在 serial-<序号>.txt。
+s1_run() {
+    local name=$1 d=$2 k=$3 rc=0 out r nl
+    say "$name #$k"
+    $FX snapshot "$d/disk.img" "$d/manifest.json" "$d/before-$k.json" || return 1
+    $FX misc-get "$d/disk.img" "$d/manifest.json" "$d/misc-before-$k.bin" || return 1
+    python3 qemu/qemu_run.py --code "$CODE" --disk "$d/disk.img" --vars "$d/vars.fd" --log "$d/serial-$k.log" \
+        --timeout 900 "${Q[@]}" || rc=1
+    $FX snapshot "$d/disk.img" "$d/manifest.json" "$d/after-$k.json" || return 1
+    $FX misc-get "$d/disk.img" "$d/manifest.json" "$d/misc-after-$k.bin" || return 1
+    echo "盘的前后比对（misc 交给 check_misc.py；第一级不写 ESP）："
+    out=$($FX diff "$d/before-$k.json" "$d/after-$k.json" --allow-misc --new-logs-out "$d/newlogs-$k.txt"); r=$?
+    printf '%s\n' "$out" | sed 's/^/  /'
+    [ $r = 0 ] || rc=1
+    rm -f "$d/log-$k.txt"
+    nl=$(sort -V "$d/newlogs-$k.txt" | tail -1)
+    if [ -n "$nl" ]; then $FX esp-get "$d/disk.img" "$d/manifest.json" "$nl" "$d/log-$k.txt" || rc=1; fi
+    python3 - "$d/serial-$k.log" "$d/serial-$k.txt" <<'EOF'
+import re, sys
+b = open(sys.argv[1], "rb").read()
+b = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\[[0-9;]*\]|\x1b[()][A-Za-z0-9]|\x1b[=>]", b"", b).replace(b"\r", b"")
+open(sys.argv[2], "wb").write(b)
+EOF
+    return $rc
+}
+# check_boot.py 判一次经第一级启动的 Android：s1_boot 场景 目录 序号 check_boot 参数…
+s1_boot() {
+    local name=$1 d=$2 k=$3
+    shift 3
+    python3 qemu/check_boot.py --label "$name#$k" --serial "$d/serial-$k.log" --logfile "$d/log-$k.txt" \
+        --manifest "$d/manifest.json" "$@"
+}
+# 观察模式的真第二级经第一级启动 Android：s1_obs 场景 目录 序号 版本目录 trial(0|1) [s1why] [boot_x 槽]
+s1_obs() {
+    local name=$1 d=$2 k=$3 ver=$4 tr=$5 why=${6:-} slot=${7:-a} opts
+    opts=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["gk3boot_options"])' "$d/manifest.json")
+    s1_boot "$name" "$d" "$k" --version "$BOOT_VERSION" --kind linux --mode observe \
+        --entry "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["gk3boot_entry"])' "$d/manifest.json")" \
+        --bootimg "$P/linux-$slot.img" --slot "$slot" --event "$([ "$slot" = a ] && echo none || echo forced)" \
+        --load-options "$(s1opts "$opts" "$ver" "$tr" "$why")" \
+        --dt-marker "gk3boot-dtb-$slot-$RUN" --initrd-marker "$IMARK"
+}
+no_fake() { t "串口：没有假第二级起来" sh -c "! grep -q 'GK3-FAKE-S2' '$1'"; }
 
 OBS="gk3.observe=1 gk3.hold=1"
 for s in "${SCEN[@]}"; do
@@ -786,6 +886,289 @@ EOF
             t "QEMU 是入口关的机（不是超时）" grep -q '^# qemu exit=0' "$d/serial-1.log" || r=1
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
+    s1-cur)
+        say "s1-cur：记录有当前版本 0.4.0 → 第一级加载它（指针文件指着 0.3.9 也不用）→ 动作模式启动 Android；版本块不变"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=real --s2-dir 0.3.9=print --current 0.3.9 && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode action --entry gk3-android.conf --streak 1 \
+                --no-log --bootimg "$P/linux-a.img" --slot a --event none \
+                --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 1 --rec-flags 0 \
+                --rec-events 0 --s2-unchanged --s2 cur=0.4.0 --s2 state=none || r=1
+            [ $r = 0 ]; } ;;
+    s1-options)
+        say "s1-options：测试条目带 gk3.slot=b 与伪造的 gk3.trial=1 → gk3.slot=b 原样转交，伪造的键被去掉"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --s2-dir 0.4.0=real \
+            --s1-options "gk3.slot=b gk3.trial=1 $S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode observe --entry gk3-s1test.conf \
+                --bootimg "$P/linux-b.img" --slot b --event forced --decision "boot slot=_a active=_a fallback=0" \
+                --load-options "$(s1opts "gk3.slot=b $S1OBS" 0.4.0 0)" \
+                --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-trial-ok)
+        say "s1-trial-ok：登记文件 → 采纳、left 3→2、写回 → 试启动版本 0.4.1（gk3.trial=1）"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=print --s2-dir 0.4.1=real --current 0.4.0 --trial 0.4.1,a,3,1111111111111111 \
+            --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            s1_obs "$s" "$d" 1 0.4.1 1 || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 0 \
+                --s2 state=pending --s2 left=2 --s2 slot=a --s2 req=1111111111111111 --s2 trial=0.4.1 \
+                --s2 cur=0.4.0 || r=1
+            [ $r = 0 ]; } ;;
+    s1-trial-repeat)
+        say "s1-trial-repeat：同一 id 的登记已采纳（left 2）→ 不重新采纳，left 2→1"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=print --s2-dir 0.4.1=real --current 0.4.0 --trial 0.4.1,a,3,1111111111111111 \
+            --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 --s2-trial 0.4.1 --s2-state pending \
+                --s2-left 2 --s2-slot a --s2-req-id 1111111111111111 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            s1_obs "$s" "$d" 1 0.4.1 1 || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 0 \
+                --s2 state=pending --s2 left=1 --s2 req=1111111111111111 --s2 trial=0.4.1 || r=1
+            [ $r = 0 ]; } ;;
+    s1-trial-same)
+        say "s1-trial-same：登记版本 = 当前版本 0.4.0 → 只记 id、不试启动"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=real --current 0.4.0 --trial 0.4.0,b,3,2222222222222222 --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            s1_obs "$s" "$d" 1 0.4.0 0 || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 0 \
+                --s2 state=none --s2 left=0 --s2 slot=any --s2 req=2222222222222222 --s2 trial= --s2 cur=0.4.0 || r=1
+            [ $r = 0 ]; } ;;
+    s1-trial-return)
+        say "s1-trial-return：试启动版本立即返回 → 同一次开机标失败（事件 15 aux 3）、改加载当前版本"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=real --s2-dir 0.4.1=return --current 0.4.0 --trial 0.4.1,a,3,3333333333333333 \
+            --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            t "串口：先加载了试启动版本 0.4.1（gk3.trial=1），它返回了" \
+                grep -qF "$(fake_line return 0.4.1 "$(s1opts "$S1OBS" 0.4.1 1)")" "$d/serial-1.txt" || r=1
+            s1_obs "$s" "$d" 1 0.4.0 0 trial_returned || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 1 \
+                --rec-event s2_trial_failed:a:3 --s2 state=failed --s2 left=0 --s2 trial=0.4.1 \
+                --s2 req=3333333333333333 --s2 cur=0.4.0 || r=1
+            [ $r = 0 ]; } ;;
+    s1-trial-reset)
+        say "s1-trial-reset：试启动版本立即冷复位 → 3 次后改用当前版本；第 5、6 次仍是当前版本、失败的版本留在记录里"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=real --s2-dir 0.4.1=reset --current 0.4.0 --trial 0.4.1,a,3,4444444444444444 \
+            --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            # 第 1–4 次开机在同一次 QEMU 里（假第二级冷复位 = 真复位）
+            s1_run "$s" "$d" 1 || r=1
+            t "第 1–3 次开机都加载试启动版本 0.4.1（gk3.trial=1），共 3 次" \
+                test "$(grep -cF "$(fake_line reset 0.4.1 "$(s1opts "$S1OBS" 0.4.1 1)")" "$d/serial-1.txt")" = 3 || r=1
+            t "假第二级一共只起了 3 次" test "$(grep -c 'GK3-FAKE-S2 reset dir=' "$d/serial-1.txt")" = 3 || r=1
+            s1_obs "$s" "$d" 1 0.4.0 0 trial_exhausted || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 1 \
+                --rec-event s2_trial_failed:a:1 --s2 state=failed --s2 left=0 --s2 trial=0.4.1 \
+                --s2 req=4444444444444444 --s2 cur=0.4.0 || r=1
+            for k in 2 3; do
+                s1_run "$s" "$d" $k || r=1
+                no_fake "$d/serial-$k.txt" || r=1
+                s1_obs "$s" "$d" $k 0.4.0 0 || r=1
+                python3 qemu/check_misc.py "$d/misc-before-$k.bin" "$d/misc-after-$k.bin" --unchanged || r=1
+            done
+            [ $r = 0 ]; } ;;
+    s1-trial-missing)
+        say "s1-trial-missing：登记的版本目录 0.4.2 不存在 → 立即标失败（事件 15 aux 5）、加载当前版本"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=real --current 0.4.0 --trial 0.4.2,b,3,5555555555555555 --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            s1_obs "$s" "$d" 1 0.4.0 0 trial_missing || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 1 \
+                --rec-event s2_trial_failed:b:5 --s2 state=failed --s2 left=0 --s2 trial=0.4.2 --s2 slot=b \
+                --s2 req=5555555555555555 --s2 cur=0.4.0 || r=1
+            [ $r = 0 ]; } ;;
+    s1-trial-nowrite)
+        say "s1-trial-nowrite：记录所在扇区写不进去 → 这次不试启动；没有当前版本、没有指针 → 扫描跳过试启动版本 0.4.1"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.1=print --s2-dir 0.4.0=real --trial 0.4.1,a,3,6666666666666666 --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-trial 0.4.1 --s2-state pending --s2-left 2 \
+                --s2-slot a --s2-req-id 6666666666666666 >/dev/null && {
+            r=0
+            # misc 在 LBA 34 起，GK3 记录在 misc+8 KiB = LBA 50–53：只让写失败，读照常。
+            # 规则在第一次写时生效，之后对这个扇区的所有请求都起作用，所以要用 iotype 限定为写
+            printf '[inject-error]\nevent = "write_aio"\niotype = "write"\nerrno = "5"\nsector = "50"\n' > "$d/blkdebug.cfg"
+            Q=(--machine-opts acpi=off --blkdebug "$d/blkdebug.cfg")
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            s1_obs "$s" "$d" 1 0.4.0 0 trial_nowrite,no_cur,scan || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-norecord-pointer)
+        say "s1-norecord-pointer：记录全零 → 按指针文件加载 0.4.0（gk3.s1why=no_cur,pointer），版本更高的 0.5.0 不经扫描加载"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=real --s2-dir 0.5.0=print --current 0.4.0 --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --zero-rec >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            s1_obs "$s" "$d" 1 0.4.0 0 no_cur,pointer || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-norecord-scan)
+        say "s1-norecord-scan：记录全零、没有指针文件 → 目录扫描按版本降序：0.10.0 先于 0.9.0"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.9.0=print --s2-dir 0.10.0=real --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --zero-rec >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            s1_obs "$s" "$d" 1 0.10.0 0 no_cur,scan || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-record-newer)
+        say "s1-record-newer：记录的版本号是 2 + 登记文件 → 不重建、不写、不读版本块，按指针文件加载；misc 逐字节不变"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --s2-dir 0.4.0=real --s2-dir 0.4.1=print --current 0.4.0 --trial 0.4.1,a,3,7777777777777777 \
+            --s1-options "$S1OBS" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.1 --rec-version 2 >/dev/null && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            s1_obs "$s" "$d" 1 0.4.0 0 no_cur,pointer || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-none)
+        say "s1-none：没有任何版本目录 → 第一级写 LoaderConfigTimeoutOneShot=menu-force → 冷复位 → systemd-boot 停在菜单上"
+        fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
+            r=0
+            # 第一级等 10 秒再复位；复位后菜单不倒计时，不会自己结束：看到那一行后再等 30 秒
+            Q=(--stop-on "Restarting into the boot menu in 10 s" --stop-delay 30)
+            s1_run "$s" "$d" 1 || r=1
+            t "第一级说了没有可用的第二级" grep -qF 'gk3boot: no usable boot program under \EFI\gk3boot\' "$d/serial-1.txt" || r=1
+            t "外层支持 LoaderConfigTimeoutOneShot：写变量、10 秒后复位" \
+                grep -q '^Restarting into the boot menu in 10 s' "$d/serial-1.txt" || r=1
+            t "第一级只跑了一次（复位后外层没有再启动它）" \
+                test "$(grep -c 'gk3boot: no usable boot program' "$d/serial-1.txt")" = 1 || r=1
+            t "之后什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE' '$d/serial-1.txt'" || r=1
+            t "复位后 systemd-boot 画了菜单、没有倒计时（变量 menu-force）" python3 - "$d/serial-1.txt" <<'EOF'
+import sys
+s = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+after = s.split("Restarting into the boot menu in 10 s")[1].split("# STOPPED")[0]
+assert "Android" in after, "菜单没画出来"
+assert "Boot in" not in after, "还在倒计时"
+EOF
+            [ $? = 0 ] || r=1
+            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删（boot.c:1623-1626）
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    legacy-migrate)
+        say "legacy-migrate：0.3.0 布局照 postinstall 迁移 → 改写的旧条目 gk3boot-android-a.conf → 第一级 → 新第二级 0.4.1 试启动"
+        legacy_ok && fresh "$d" --layout legacy --legacy-efi "$LEGACY" --migrate 0.4.1=real \
+            --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            echo "迁移后的 ESP："
+            python3 - "$d/manifest.json" "$d" <<'EOF'
+import json, os, subprocess, sys
+m = json.load(open(sys.argv[1]))
+esp = next(p for p in m["parts"] if p["name"] == "esp")
+img = "%s@@%d" % (m["disk"], esp["first"] * 512)
+env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
+def cat(p):
+    r = subprocess.run(["mtype", "-i", img, "::/" + p], capture_output=True, env=env)
+    return r.stdout.decode() if r.returncode == 0 else None
+ls = subprocess.run(["mdir", "-b", "-i", img, "::/loader/entries"], capture_output=True, text=True, env=env).stdout.split()
+names = sorted(x.rsplit("/", 1)[-1] for x in ls)
+print("  条目：%s" % names)
+a, b = cat("loader/entries/gk3boot-android-a.conf"), cat("loader/entries/gk3boot-android-b.conf")
+ok = True
+for slot, t in (("a", a), ("b", b)):
+    want = ("title      Android\nsort-key   0gk3\nefi        /EFI/gk3boot/gk3boot.efi\n"
+            "options    gk3.observe=0 gk3.hint=%s gk3.dispatch=1\n" % slot)
+    print("  %s gk3boot-android-%s.conf：efi 行改为第一级、version 行删去、其余逐字节保留" % ("✓" if t == want else "✗", slot))
+    ok &= t == want
+for n in ("gk3boot-android-b+0-3.conf",):
+    print("  %s 计数用完的 %s 已改名" % ("✓" if n not in names else "✗", n))
+    ok &= n not in names
+print("  %s current = 0.3.0（目标槽旧入口条目 efi 行所指的版本）" % ("✓" if cat("EFI/gk3boot/current") == "0.3.0\n" else "✗"))
+ok &= cat("EFI/gk3boot/current") == "0.3.0\n"
+sys.exit(0 if ok else 1)
+EOF
+            [ $? = 0 ] || r=1
+            s1_run "$s" "$d" 1 || r=1
+            no_fake "$d/serial-1.txt" || r=1
+            # 新第二级（动作模式、分派开）：记录是第一级采纳登记时新建的，没有迁移标记 → 首跑迁移（留一份日志）
+            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode action --entry gk3boot-android-a.conf \
+                --streak 1 --bootimg "$P/linux-a.img" --slot a --event none \
+                --load-options "$(s1opts "$LEGACY_OPTS" 0.4.1 1)" \
+                --log-has '^mode: action dispatch=on ' --log-has '^dispatch: action=migrate ' \
+                --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 1 --rec-flags 1 \
+                --rec-events 1 --rec-event migrated:-:1 --s2 state=pending --s2 left=2 --s2 slot=a \
+                --s2 trial=0.4.1 --s2 cur= --s2 req=00000000000000a1 || r=1
+            [ $r = 0 ]; } ;;
+    legacy-trial-reset|legacy-trial-reset-scan)
+        if [ "$s" = legacy-trial-reset ]; then nc=(); why=pointer
+        else nc=(--migrate-no-current); why=scan; fi
+        say "$s：迁移后新第二级立即冷复位 → 第 1–3 次加载它，第 4–6 次按${why}加载真实的 0.3.0；失败的版本留在记录里"
+        legacy_ok && fresh "$d" --layout legacy --legacy-efi "$LEGACY" --migrate 0.4.1=reset "${nc[@]}" \
+            --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            t "第 1–3 次开机加载新第二级 0.4.1（gk3.trial=1，经改写的旧条目，options 保留），共 3 次" \
+                test "$(grep -cF "$(fake_line reset 0.4.1 "$(s1opts "$LEGACY_OPTS" 0.4.1 1)")" "$d/serial-1.txt")" = 3 || r=1
+            t "假第二级一共只起了 3 次" test "$(grep -c 'GK3-FAKE-S2 reset dir=' "$d/serial-1.txt")" = 3 || r=1
+            # 第 4 次：次数用完 → 0.3.0（不传 androidboot.gk3boot.s1；分派开关来自保留的 options：首跑迁移，留一份日志）
+            s1_boot "$s" "$d" 1 --version 0.3.0 --kind linux --mode action --entry gk3boot-android-a.conf --streak 1 \
+                --bootimg "$P/linux-a.img" --slot a --event none \
+                --load-options "$(s1opts "$LEGACY_OPTS" 0.3.0 0 "trial_exhausted,no_cur,$why")" \
+                --log-has '^mode: action dispatch=on ' --log-has '^dispatch: action=migrate ' \
+                --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 1 --rec-flags 1 \
+                --rec-events 2 --rec-event migrated:-:1 --s2 state=failed --s2 left=0 --s2 trial=0.4.1 --s2 cur= \
+                --s2 req=00000000000000a1 || r=1
+            # 新 HAL 的收尾（via_s1 为假：不提交、不回收 0.4.1）：删登记文件；开机完成清 boot_streak
+            $FX esp-rm "$d/disk.img" "$d/manifest.json" EFI/gk3boot/trial >/dev/null || r=1
+            for k in 2 3; do
+                $FX misc-set "$d/disk.img" "$d/manifest.json" --streak 0 >/dev/null || r=1
+                s1_run "$s" "$d" $k || r=1
+                no_fake "$d/serial-$k.txt" || r=1
+                s1_boot "$s" "$d" $k --version 0.3.0 --kind linux --mode action --entry gk3boot-android-a.conf \
+                    --streak 1 --no-log --bootimg "$P/linux-a.img" --slot a --event none \
+                    --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK" || r=1
+                t "#$k 0.3.0 收到的选项：no_cur,$why（0.3.0 正常路径不写日志，从串口里看不到；这里只看第一级没有再试 0.4.1）" \
+                    sh -c "! grep -q 'gk3.ver=0.4.1' '$d/serial-$k.txt'" || r=1
+                python3 qemu/check_misc.py "$d/misc-before-$k.bin" "$d/misc-after-$k.bin" --rec-streak 1 --rec-flags 1 \
+                    --s2-unchanged --s2 state=failed --s2 trial=0.4.1 || r=1
+            done
+            [ $r = 0 ]; } ;;
     *) echo "✗ 不认识的场景 $s"; false ;;
     esac
     r=$?
@@ -796,6 +1179,7 @@ echo
 echo "══ 汇总：${RESULTS[*]}"
 echo "   测试内核：$(cat "$C/vmlinuz.version" 2>/dev/null)"
 echo "   gk3boot：build/efi/gk3boot.efi  $(sha256sum build/efi/gk3boot.efi | cut -d' ' -f1)"
+echo "   第一级：build/efi/gk3boot-stage1.efi  $(sha256sum build/efi/gk3boot-stage1.efi | cut -d' ' -f1)"
 echo "   串口与日志：build/qemu-boot/<场景>/serial[-<次>].log、boot-0.txt / log-<次>.txt"
 case " ${RESULTS[*]} " in *=FAIL*) exit 1 ;; esac
 exit 0

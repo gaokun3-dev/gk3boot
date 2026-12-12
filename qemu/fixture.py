@@ -6,6 +6,7 @@
   fixture.py mkdisk   --out DIR [--bootimg 完整 boot.img] [--variant normal|broken|espfull]
                       [--gk3boot-options '...'] [--gk3boot-entry NAME] [--loader-default PATTERN]
                       [--boot-a IMG] [--boot-b IMG] [--misc FILE] [--corrupt-a] [--corrupt-b]
+                      [--layout s1|legacy ...]（两级加载的布局，见 esp_s1 / esp_legacy）
   fixture.py snapshot DISK MANIFEST OUT.json
   fixture.py diff     BEFORE.json AFTER.json [--allow-misc] [--new-logs-out FILE]
                       只允许 ESP 上多出 \\EFI\\gk3boot\\{probe\\log-*,log\\boot-*}.txt 与条目计数改名；
@@ -15,8 +16,14 @@
                       --oneshot X 等于 --set LoaderEntryOneShot=X；--del 删掉（S15：LoaderEntryDefault 等）
   fixture.py misc-set DISK MANIFEST [--streak N] [--next windows|sdboot-menu|none] [--set-default windows|android|none]
                       [--poweroff] [--default-os unknown|android|windows]
+                      [--s2-cur V] [--s2-trial V] [--s2-left N] [--s2-slot a|b|any] [--s2-state none|pending|failed]
+                      [--s2-req-id HEX] [--rec-version N] [--zero-rec]
                       改盘上 misc+8 KiB 的 GK3 记录（没有有效记录就先建一份空的）、重算 CRC —— 在两次 QEMU 之间冒充
-                      Android 侧（HAL 开机完成清 streak、Parts 的请求、on shutdown 的 mark-poweroff；S15）
+                      Android 侧（HAL 开机完成清 streak、Parts 的请求、on shutdown 的 mark-poweroff；S15）；
+                      --s2-*：第二级版本块（384–528）；--rec-version：改记录版本号（magic 不变、CRC 重算）；
+                      --zero-rec：2 KiB 全部清零（= 没有记录）
+  fixture.py esp-put  DISK MANIFEST PATH (--file SRC | --text TEXT | --trial V,SLOT,TRIES,ID)   往 ESP 上写一个文件
+  fixture.py esp-rm   DISK MANIFEST PATH                     删掉 ESP 上的一个文件（不在也算成功）
   fixture.py vars-get IN.fd NAME                  打印 systemd-boot 厂商 GUID 下变量 NAME 的值（UTF-16 解码）或 "(absent)"
   fixture.py esp-get  DISK MANIFEST PATH OUT      从盘上的 ESP 取一个文件
   fixture.py misc-get DISK MANIFEST OUT           取 misc 分区的前 64 KiB（gk3boot 读的那一段）
@@ -254,6 +261,169 @@ def esp_tree(stage, variant, gk3boot_options=None, gk3boot_entry=GK3BOOT_ENTRY, 
     return dict(oneshot="gk3probe.conf", default_entry="%s-android-a.conf" % MID)
 
 
+# —— 两级加载（第一级 + 版本目录里的第二级）的 ESP ——
+# 单一条目 loader/entries/gk3-android.conf：71 字节，sha256 见下（规格 2.1）
+GK3_ANDROID_CONF = b"title      Android\nsort-key   0gk3\nefi        /EFI/gk3boot/gk3boot.efi\n"
+assert sha256(GK3_ANDROID_CONF) == "62802245c7d9d221fa8e105b3735c18ba2d5930ddaa9d87c87a1a6103c19646c"
+LEGACY_VER = "0.3.0"
+
+
+def s2_source(what, legacy_efi):
+    """版本目录里放什么：real = 本次构建的第二级，print / return / reset = 假第二级（qemu/fake-s2.c），
+    legacy = --legacy-efi 给的旧版二进制（v0.3.0 发布版），其余当作文件路径。"""
+    if what == "real":
+        return open(os.path.join(EFI_BUILD, "gk3boot.efi"), "rb").read()
+    if what in ("print", "return", "reset"):
+        return open(os.path.join(EFI_BUILD, "gk3-fake-s2-%s.efi" % what), "rb").read()
+    if what == "legacy":
+        if not legacy_efi:
+            die("--s2-dir …=legacy 要给 --legacy-efi")
+        return open(legacy_efi, "rb").read()
+    return open(what, "rb").read()
+
+
+def trial_text(spec):
+    """登记文件 EFI/gk3boot/trial（规格 4.5）：V,SLOT,TRIES,ID → 五行文本（不在这里校验，反例也能写）"""
+    v, slot, tries, rid = spec.split(",")
+    return ("GK3TRIAL 1\nversion=%s\nslot=%s\ntries=%s\nid=%s\n" % (v, slot, tries, rid)).encode()
+
+
+def sd_files(put, loader_conf):
+    sd = open(SDBOOT, "rb").read()
+    put("EFI/BOOT/BOOTAA64.EFI", sd)
+    put("EFI/systemd/systemd-bootaa64.efi", sd)
+    put("loader/loader.conf", loader_conf.encode())
+
+
+def esp_s1(put, a):
+    """s1 布局（新装或迁移完成后的 ESP）：外层 systemd-boot + loader.conf timeout 0（没有 default 行：默认项是排在最前的
+    条目）、第一级 EFI/gk3boot/gk3boot.efi、--s2-dir 给出的版本目录、指针文件 current（--current）、登记文件（--trial）、
+    单一条目 gk3-android.conf。--s1-options：另写一个测试条目 gk3-s1test.conf（sort-key 0gk2，排在 gk3-android.conf
+    之前，所以是默认项），efi 同样指向第一级，带这些 options。"""
+    sd_files(put, "timeout 0\nconsole-mode keep\neditor no\n")
+    put("EFI/gk3boot/gk3boot.efi", open(os.path.join(EFI_BUILD, "gk3boot-stage1.efi"), "rb").read())
+    for spec in a.s2_dir or []:
+        ver, what = spec.split("=", 1)
+        put("EFI/gk3boot/%s/gk3boot.efi" % ver, s2_source(what, a.legacy_efi))
+    if a.current:
+        put("EFI/gk3boot/current", (a.current + "\n").encode())
+    if a.trial:
+        put("EFI/gk3boot/trial", trial_text(a.trial))
+    put("loader/entries/gk3-android.conf", GK3_ANDROID_CONF)
+    entry, opts = "gk3-android.conf", ""
+    if a.s1_options is not None:
+        put("loader/entries/gk3-s1test.conf", (
+            "title      Android (test options)\n"
+            "sort-key   0gk2\n"
+            "efi        /EFI/gk3boot/gk3boot.efi\n"
+            "options    %s\n" % a.s1_options).encode())
+        entry, opts = "gk3-s1test.conf", a.s1_options
+    return dict(layout="s1", oneshot=None, gk3boot_entry=entry, gk3boot_options=opts,
+                default_entry=entry, loader_default=None)
+
+
+def old_entry_text(slot, ver):
+    """0.3.0 的旧入口条目（动作模式；device boot_control/Gk3Boot.cpp 的 EntryText）"""
+    return ("title      Android\n"
+            "version    gk3boot-%s\n"
+            "sort-key   0gk3\n"
+            "efi        /EFI/gk3boot/%s/gk3boot.efi\n"
+            "options    gk3.observe=0 gk3.hint=%s gk3.dispatch=1\n" % (ver, ver, slot)).encode()
+
+
+def migrate(files, a, stage1):
+    """冒充新 ROM 的 postinstall 从 0.3.0 布局迁移（规格 10.2.2–10.2.4、7.3 M2–M6）：
+      current 不存在或所指目录没有 gk3boot.efi 时写成目标槽旧入口条目 efi 行里的版本（目标槽没有就取另一槽；
+      --migrate-no-current 时不写，冒充 10.2.2 里"不写"的那些情形）；写版本目录 V1 与登记文件（目标槽、3 次）；
+      第一级与 gk3-android.conf 不存在时写入；两槽的旧入口条目只把 efi 行换成第一级、删去 version 行、其余逐字节保留，
+      改名为不带计数的 gk3boot-android-<x>.conf，某槽没有时新建；删除 .staged。"""
+    v1, what = a.migrate.split("=", 1)
+    tslot = a.migrate_slot
+    old = {}
+    for slot in "ab":
+        names = sorted(n for n in files if re.fullmatch(r"loader/entries/gk3boot-android-%s(\+\d+(-\d+)?)?\.conf" % slot, n))
+        plain = "loader/entries/gk3boot-android-%s.conf" % slot
+        old[slot] = (plain if plain in files else names[0] if names else None, names)
+
+    def efi_ver(name):
+        m = re.search(rb"^efi +/EFI/gk3boot/([^/\n]+)/gk3boot\.efi$", files[name], re.M)
+        return m.group(1).decode() if m else None
+    cur = files.get("EFI/gk3boot/current", b"").decode().strip()
+    if not a.migrate_no_current and not (cur and "EFI/gk3boot/%s/gk3boot.efi" % cur in files):
+        for slot in (tslot, "b" if tslot == "a" else "a"):
+            if old[slot][0] and efi_ver(old[slot][0]):
+                v0 = efi_ver(old[slot][0])
+                if "EFI/gk3boot/%s/gk3boot.efi" % v0 in files:
+                    files["EFI/gk3boot/current"] = (v0 + "\n").encode()
+                break
+    files["EFI/gk3boot/%s/gk3boot.efi" % v1] = s2_source(what, a.legacy_efi)
+    files["EFI/gk3boot/trial"] = trial_text("%s,%s,3,%s" % (v1, tslot, a.migrate_id))
+    files.setdefault("EFI/gk3boot/gk3boot.efi", stage1)
+    files.setdefault("loader/entries/gk3-android.conf", GK3_ANDROID_CONF)
+    for slot in "ab":
+        src, names = old[slot]
+        plain = "loader/entries/gk3boot-android-%s.conf" % slot
+        if src:
+            lines = files[src].decode().split("\n")
+            out = []
+            for ln in lines:
+                if re.match(r"^efi\s", ln):
+                    out.append("efi        /EFI/gk3boot/gk3boot.efi")
+                elif re.match(r"^version\s", ln):
+                    continue
+                else:
+                    out.append(ln)
+            text = "\n".join(out).encode()
+        else:
+            text = GK3_ANDROID_CONF + ("options    gk3.observe=0 gk3.hint=%s gk3.dispatch=1\n" % slot).encode()
+        for n in names:
+            del files[n]
+        files[plain] = text
+    for n in [n for n in files if n.startswith("loader/entries/gk3boot-android-") and n.endswith(".conf.staged")]:
+        del files[n]
+
+
+def esp_legacy(put, a):
+    """legacy 布局（0.3.0）：外层 systemd-boot，loader.conf 的 default *-android-a.conf（旧安装器的写法，timeout 缩到 0）；
+    旧入口条目 gk3boot-android-a.conf 与一个计数用完的 gk3boot-android-b+0-3.conf 指向 EFI/gk3boot/0.3.0/ 里的
+    --legacy-efi（真实的 0.3.0）；直连条目 <mid>-android-{a,b}.conf 与 /<mid>/android/slot_{a,b}/。
+    --migrate V1=WHAT：再照 postinstall 的迁移改写（见 migrate）。"""
+    if not a.legacy_efi:
+        die("--layout legacy 要给 --legacy-efi（v0.3.0 发布版的 gk3boot.efi）")
+    files = {}
+
+    def put2(rel, data):
+        files[rel] = data
+    sd_files(put2, "timeout 0\nconsole-mode keep\neditor no\ndefault *-android-a.conf\n")
+    cmd = open(CMDLINE_VEC).read().split()
+    base = " ".join(t for t in cmd if not t.startswith("initrd=") and not t.startswith("androidboot.slot_suffix="))
+    fake = open(os.path.join(EFI_BUILD, "gk3-fake-android.efi"), "rb").read()
+    for slot in "ab":
+        put2("%s/android/slot_%s/Image" % (MID, slot), fake)
+        put2("%s/android/slot_%s/gaokun3.dtb" % (MID, slot), minimal_fdt())
+        put2("%s/android/slot_%s/ramdisk.img" % (MID, slot), b"\x1f\x8b" + b"\0" * 4094)
+        put2("loader/entries/%s-android-%s.conf" % (MID, slot), (
+            "title      crDroid 16.0 (gaokun3) — slot _%s\n"
+            "version    gaokun3-slot-%s\n"
+            "sort-key   zandroid%s\n"
+            "options    %s androidboot.slot_suffix=_%s\n"
+            "linux      /%s/android/slot_%s/Image\n"
+            "devicetree /%s/android/slot_%s/gaokun3.dtb\n"
+            "initrd     /%s/android/slot_%s/ramdisk.img\n"
+            % (slot, slot, slot, base, slot, MID, slot, MID, slot, MID, slot)).encode())
+    put2("EFI/gk3boot/%s/gk3boot.efi" % LEGACY_VER, open(a.legacy_efi, "rb").read())
+    put2("loader/entries/gk3boot-android-a.conf", old_entry_text("a", LEGACY_VER))
+    put2("loader/entries/gk3boot-android-b+0-3.conf", old_entry_text("b", LEGACY_VER))
+    if a.migrate:
+        migrate(files, a, open(os.path.join(EFI_BUILD, "gk3boot-stage1.efi"), "rb").read())
+    for rel, data in files.items():
+        put(rel, data)
+    # 默认项：loader.conf 的 default *-android-a.conf 先命中 gk3boot-android-a.conf（sort-key 0gk3 排在直连条目之前）
+    return dict(layout="legacy", oneshot=None, gk3boot_entry="gk3boot-android-a.conf",
+                gk3boot_options="gk3.observe=0 gk3.hint=a gk3.dispatch=1",
+                default_entry="%s-android-a.conf" % MID, loader_default="*-android-a.conf")
+
+
 def make_fat(stage, sectors, out, fill=False):
     with open(out, "wb") as f:
         f.truncate(sectors * SECTOR)
@@ -366,8 +536,16 @@ def cmd_mkdisk(a):
 
         # ESP
         stage = tempfile.mkdtemp()
-        info = esp_tree(stage, a.variant, a.gk3boot_options, a.gk3boot_entry, a.loader_default, a.fastboot_img,
-                        a.windows, a.gk3_windows_entry)
+        if a.layout:
+            def put(rel, data):
+                q = os.path.join(stage, rel)
+                os.makedirs(os.path.dirname(q), exist_ok=True)
+                with open(q, "wb") as g:
+                    g.write(data)
+            info = (esp_s1 if a.layout == "s1" else esp_legacy)(put, a)
+        else:
+            info = esp_tree(stage, a.variant, a.gk3boot_options, a.gk3boot_entry, a.loader_default, a.fastboot_img,
+                            a.windows, a.gk3_windows_entry)
         esp = at("esp")
         fat = os.path.join(a.out, "esp.tmp")
         make_fat(stage, esp["last"] - esp["first"] + 1, fat, fill=a.variant == "espfull")
@@ -547,7 +725,12 @@ def cmd_misc_set(a):
         if a.poweroff:
             flags = struct.unpack_from("<I", r, 8)[0] | 4
             struct.pack_into("<I", r, 8, flags)
+        s2_set(r, a)
+        if a.rec_version is not None:
+            struct.pack_into("<H", r, 4, a.rec_version)
         rec_seal(r)
+        if a.zero_rec:
+            r = bytearray(2048)
         f.seek(p["first"] * SECTOR + 8192)
         f.write(bytes(r))
         if a.clear_bcb:
@@ -556,8 +739,61 @@ def cmd_misc_set(a):
         if a.bcb_wipe:   # 与 misc --variant bcb-wipe 同一份（同一个摘要）
             f.seek(p["first"] * SECTOR)
             f.write(bcb_recovery("--wipe_data", "--reason=MasterClearConfirm", "--locale=zh-CN"))
-    print("✓ misc GK3 记录：streak=%u next=%u flags=0x%x set_default=%u default_os=%u" % (
-        r[20], r[21], struct.unpack_from("<I", r, 8)[0], r[360], r[361]))
+    print("✓ misc GK3 记录：streak=%u next=%u flags=0x%x set_default=%u default_os=%u s2=%s" % (
+        r[20], r[21], struct.unpack_from("<I", r, 8)[0], r[360], r[361], bytes(r[384:400]).hex()))
+
+
+def s2_set(r, a):
+    """第二级版本块（gk3core.h，384–528）：用 Python 独立写，不调 libgk3core"""
+    if not any(x is not None for x in (a.s2_cur, a.s2_trial, a.s2_left, a.s2_slot, a.s2_state, a.s2_req_id)):
+        return
+    if struct.unpack_from("<I", r, 384)[0] != 0x56334B47 or r[388] < 1:
+        r[384:529] = bytes(145)
+        struct.pack_into("<IB", r, 384, 0x56334B47, 1)
+        r[391] = 0xff                                      # 没有试启动时 trial_slot = 不限
+    if a.s2_state is not None:
+        r[389] = dict(none=0, pending=1, failed=2)[a.s2_state]
+    if a.s2_left is not None:
+        r[390] = a.s2_left
+    if a.s2_slot is not None:
+        r[391] = dict(a=0, b=1, any=0xff)[a.s2_slot]
+    if a.s2_req_id is not None:
+        struct.pack_into("<Q", r, 392, int(a.s2_req_id, 16))
+    if a.s2_trial is not None:
+        r[400:464] = a.s2_trial.encode().ljust(64, b"\0")
+    if a.s2_cur is not None:
+        r[464:528] = a.s2_cur.encode().ljust(64, b"\0")
+
+
+def mtools_img(disk, m):
+    """mtools 直接在整盘镜像里按偏移访问 ESP（image@@offset）"""
+    esp = next(p for p in m["parts"] if p["name"] == "esp")
+    return "%s@@%d" % (disk, esp["first"] * SECTOR)
+
+
+def cmd_esp_put(a):
+    m = json.load(open(a.manifest))
+    data = open(a.file, "rb").read() if a.file else trial_text(a.trial) if a.trial else \
+        a.text.encode().decode("unicode_escape").encode("latin-1")
+    with tempfile.TemporaryDirectory() as t:
+        src = os.path.join(t, "f")
+        open(src, "wb").write(data)
+        img = mtools_img(a.disk, m)
+        parts = a.path.split("/")
+        for i in range(1, len(parts)):
+            d = "::/" + "/".join(parts[:i])
+            if subprocess.run(["mdir", "-i", img, d], env=dict(os.environ, MTOOLS_SKIP_CHECK="1"),
+                              capture_output=True).returncode:
+                run(["mmd", "-i", img, d])
+        run(["mcopy", "-o", "-i", img, src, "::/" + a.path])
+    print("✓ ESP 上写了 %s（%d 字节）" % (a.path, len(data)))
+
+
+def cmd_esp_rm(a):
+    m = json.load(open(a.manifest))
+    r = subprocess.run(["mdel", "-i", mtools_img(a.disk, m), "::/" + a.path],
+                       env=dict(os.environ, MTOOLS_SKIP_CHECK="1"), capture_output=True, text=True)
+    print("✓ ESP 上删了 %s%s" % (a.path, "" if r.returncode == 0 else "（本来就没有）"))
 
 
 def cmd_vars_get(a):
@@ -801,6 +1037,16 @@ def main():
     p.add_argument("--fastboot-img", help="放到 EFI/gk3boot/e4/fastboot.img 的执行端 initramfs（S7c）")
     p.add_argument("--windows", action="store_true", help="S15：ESP 上放 EFI/Microsoft/Boot/bootmgfw.efi（假 Windows）")
     p.add_argument("--gk3-windows-entry", action="store_true", help="S15：再写 loader/entries/gk3-windows.conf（U22）")
+    p.add_argument("--layout", choices=["s1", "legacy"], help="两级加载的 ESP 布局（esp_s1 / esp_legacy）")
+    p.add_argument("--s2-dir", action="append", help="s1：版本目录 VER=real|print|return|reset|legacy|<文件>")
+    p.add_argument("--current", help="s1：指针文件 EFI/gk3boot/current 的版本串")
+    p.add_argument("--trial", help="s1：登记文件 EFI/gk3boot/trial，V,SLOT,TRIES,ID")
+    p.add_argument("--s1-options", help="s1：另写测试条目 gk3-s1test.conf（默认项）带这些 options")
+    p.add_argument("--legacy-efi", help="v0.3.0 发布版的 gk3boot.efi（legacy 布局、--s2-dir …=legacy）")
+    p.add_argument("--migrate", help="legacy：照 postinstall 迁移，V1=real|print|return|reset|<文件>")
+    p.add_argument("--migrate-slot", default="a", choices=["a", "b"], help="legacy：迁移的目标槽")
+    p.add_argument("--migrate-id", default="00000000000000a1", help="legacy：登记文件的 id")
+    p.add_argument("--migrate-no-current", action="store_true", help="legacy：迁移时不写 current")
     p = sp.add_parser("snapshot")
     p.add_argument("disk")
     p.add_argument("manifest")
@@ -839,6 +1085,26 @@ def main():
     p.add_argument("--poweroff", action="store_true", help="置 flags bit2 clean_poweroff（= on shutdown 的 mark-poweroff）")
     p.add_argument("--clear-bcb", action="store_true", help="BCB整份清零（= recovery做完请求后的clear_bootloader_message）")
     p.add_argument("--bcb-wipe", action="store_true", help="BCB写成misc --variant bcb-wipe的那一份（设置里的清除所有数据）")
+    p.add_argument("--s2-cur")
+    p.add_argument("--s2-trial")
+    p.add_argument("--s2-left", type=int)
+    p.add_argument("--s2-slot", choices=["a", "b", "any"])
+    p.add_argument("--s2-state", choices=["none", "pending", "failed"])
+    p.add_argument("--s2-req-id", help="16 位十六进制")
+    p.add_argument("--rec-version", type=int, help="记录的版本号（magic 不变、CRC 重算）")
+    p.add_argument("--zero-rec", action="store_true", help="记录 2 KiB 全部清零")
+    p = sp.add_parser("esp-put")
+    p.add_argument("disk")
+    p.add_argument("manifest")
+    p.add_argument("path")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--file")
+    g.add_argument("--text", help="文本，\\n 等转义按 Python 规则")
+    g.add_argument("--trial", help="登记文件：V,SLOT,TRIES,ID")
+    p = sp.add_parser("esp-rm")
+    p.add_argument("disk")
+    p.add_argument("manifest")
+    p.add_argument("path")
     p = sp.add_parser("esp-get")
     p.add_argument("disk")
     p.add_argument("manifest")
@@ -870,6 +1136,7 @@ def main():
     p.add_argument("--out", required=True)
     a = ap.parse_args()
     dict(mkdisk=cmd_mkdisk, snapshot=cmd_snapshot, diff=cmd_diff, vars=cmd_vars, esp_get=cmd_esp_get,
+         esp_put=cmd_esp_put, esp_rm=cmd_esp_rm,
          vars_get=cmd_vars_get, misc_get=cmd_misc_get, part_get=cmd_part_get, misc_set=cmd_misc_set,
          initramfs=cmd_initramfs, fdt_mark=cmd_fdt_mark, exec_initrd=cmd_exec_initrd, mkbootimg=cmd_mkbootimg, misc=cmd_misc)[
         a.cmd.replace("-", "_")](a)

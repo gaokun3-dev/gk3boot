@@ -471,22 +471,39 @@ static void log_append(const char *s, size_t n)
     gk3_lg.buf[gk3_lg.len] = 0;
 }
 
-static void screen_out(const char *s)
+/* 格式化一行与转成 UCS-2 上屏幕用的两块缓冲（4000 字节、4096 个字符）第一次用时从 AllocatePool 取，取不到就用
+ * 小的静态缓冲（行会被截短，程序照常往下走）。不放 .bss：gnu-efi 的链接脚本把 .bss 并进 .data、按零写进 PE，
+ * 第一级的 PE 有 64 KiB 的上限。 */
+#define LINE_CAP 4000u
+#define WIDE_CAP 4096u
+
+static char *line_get(size_t *cap)
 {
-    static CHAR16 w[4096];
-    if (!gk3_st || !gk3_st->ConOut)
-        return;
-    gk3_utf8_to_ucs2_crlf(s, w, sizeof(w) / sizeof(w[0]));
-    gk3_st->ConOut->OutputString(gk3_st->ConOut, w);
+    static char *buf, small[256];
+    if (!buf)
+        buf = gk3_alloc(LINE_CAP);
+    *cap = buf ? LINE_CAP : sizeof(small);
+    return buf ? buf : small;
 }
 
-static char line_buf[4000];
+static void screen_out(const char *s)
+{
+    static CHAR16 *w, small[256];
+    if (!gk3_st || !gk3_st->ConOut)
+        return;
+    if (!w)
+        w = gk3_alloc(WIDE_CAP * sizeof(CHAR16));
+    gk3_utf8_to_ucs2_crlf(s, w ? w : small, w ? WIDE_CAP : sizeof(small) / sizeof(small[0]));
+    gk3_st->ConOut->OutputString(gk3_st->ConOut, w ? w : small);
+}
 
 void gk3_logf(const char *fmt, ...)
 {
+    size_t cap;
+    char *line_buf = line_get(&cap);
     va_list ap;
     va_start(ap, fmt);
-    int n = gk3_vsnprintf(line_buf, sizeof(line_buf), fmt, ap);
+    int n = gk3_vsnprintf(line_buf, cap, fmt, ap);
     va_end(ap);
     if (n < 0)
         return;
@@ -498,18 +515,22 @@ void gk3_logf(const char *fmt, ...)
 
 void gk3_logd(const char *fmt, ...)
 {
+    size_t cap;
+    char *line_buf = line_get(&cap);
     va_list ap;
     va_start(ap, fmt);
-    gk3_vsnprintf(line_buf, sizeof(line_buf), fmt, ap);
+    gk3_vsnprintf(line_buf, cap, fmt, ap);
     va_end(ap);
     log_append(line_buf, gk3_strlen(line_buf));
 }
 
 void gk3_screenf(const char *fmt, ...)
 {
+    size_t cap;
+    char *line_buf = line_get(&cap);
     va_list ap;
     va_start(ap, fmt);
-    gk3_vsnprintf(line_buf, sizeof(line_buf), fmt, ap);
+    gk3_vsnprintf(line_buf, cap, fmt, ap);
     va_end(ap);
     screen_out(line_buf);
 }

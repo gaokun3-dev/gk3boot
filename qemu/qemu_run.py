@@ -14,7 +14,7 @@
 - --stop-on：串口出现这一行后再等 --stop-delay 秒就杀掉 QEMU、按"正常结束"算（退出码 0）。给真 gaokun3 内核用：
   它在 QEMU 的 virt 机器上没有串口驱动（CONFIG_SERIAL_AMBA_PL011 没开），EFI stub 在这里也一行不打，
   只能配合 --trace-int（QEMU -d int）看 CPU 有没有跑进内核虚拟地址。
-- --blkdebug：用 QEMU 的 blkdebug 驱动按规则给盘注入读错误（测 misc 读失败时的 fail-open）。
+- --blkdebug：用 QEMU 的 blkdebug 驱动按规则给盘注入读写错误（测 misc 读失败时的 fail-open、记录写不进去时第一级的处理）。
 - --machine-opts acpi=off：AAVMF 不发 ACPI、改装固件自己的 DTB 配置表 —— gk3boot 的 DTB 要盖掉它才算数。
 - --net-fwd PORT：加一块 virtio-net（QEMU user 网络，客体 10.0.2.15），宿主 127.0.0.1:PORT 转到客体 5554
   （执行端 gk3-fastbootd 的 TCP 传输，端到端场景里宿主 fastboot 从这里连）。
