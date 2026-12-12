@@ -131,8 +131,10 @@ efivars_mount() {
 }
 # 外层的 LoaderFeatures 有 bit1（CONFIG_TIMEOUT_ONE_SHOT）才列 "Other systems"（同第二级的启动菜单）。
 # 只看十六进制的最后一位（bit1 在其中），不做算术：PID 1 的 shell 遇到算术错误会退出（= 内核 panic）。
+EFIVARS_OK=0
+efivars_mount && EFIVARS_OK=1
 BLI_OTHER=0
-if efivars_mount && command -v gk3-fbi > /dev/null; then
+if [ "$EFIVARS_OK" = 1 ] && command -v gk3-fbi > /dev/null; then
     if bli=$(gk3-fbi bli 2>> "$LOG"); then
         f=${bli#features=0x}; f=${f%% *}
         case "$f" in
@@ -398,6 +400,12 @@ do_poweroff() {
     log "poweroff: $1"
     screen_msg "Powering off" "$1"
     fbd_stop
+    # 第二级交给执行端之前把 LoaderEntryOneShot 预置成这个条目（P6），从这里重启才回到它；关机时撤销，否则下一次按
+    # 电源键外层直接启动这个条目，而不是它的默认项（同 HAL 的正常关机，规格 9.2）。只在 OneShot 等于
+    # LoaderEntrySelected 时删；失败只记日志，照常关机
+    if [ "$EFIVARS_OK" = 1 ]; then
+        fbd_sub --clear-oneshot || log "oneshot: not cleared (rc=$?)"
+    fi
     sync
     sleep 1
     poweroff -f

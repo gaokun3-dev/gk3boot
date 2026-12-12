@@ -5,6 +5,8 @@
  *   --clear-bcb            只清 BCB → 0
  *   --loader-menu          "Other systems"：写 LoaderConfigTimeoutOneShot=menu-force（规格 8.11）→ 0；写不进去 → 5。
  *                          不碰盘（也不找目标盘）
+ *   --clear-oneshot        关机之前：LoaderEntryOneShot 等于 LoaderEntrySelected 时删除（规格 9.2）→ 0；不需要删也是 0；
+ *                          读不了或删不掉 → 5。不碰盘
  * 两种 --wipe-data 都先过守卫（合并中 / 更新待验证 → 4）；没有目标盘、读写出错 → 5。
  * stdout 只打一两行英文（/init 原样显示在界面上）；过程照常进日志（stderr → /run/gk3/fastbootd.log）。
  *
@@ -176,5 +178,42 @@ int fb_sub_loader_menu(const char *efivars)
         return FB_EXIT_FAILED;
     }
     printf("Boot manager menu requested for the next boot (LoaderConfigTimeoutOneShot=menu-force)\n");
+    return 0;
+}
+
+/* 关机之前（/init 的菜单关机、fastboot 关机、空闲关机）：第二级交给执行端之前把 LoaderEntryOneShot 预置成外层这次开机的
+ * LoaderEntrySelected（P6），从执行端重启才会回到同一个条目。关机时它若还在，下一次按电源键外层就直接启动这个条目，
+ * 而不是它的默认项。规则同 HAL 的正常关机（规格 9.2）：两者的数据（UTF-16LE）逐字节相同才删，否则是别人写的，不动。
+ * stdout 只打一行（/init 只记进日志）。 */
+int fb_sub_clear_oneshot(const char *efivars)
+{
+    uint8_t sel[2 * 256], one[2 * 256];
+    size_t sel_len = 0, one_len = 0;
+    char err[400];
+    int r;
+
+    if ((r = fb_efivar_get(efivars, "LoaderEntryOneShot", one, sizeof(one), &one_len, err, sizeof(err))) <= 0) {
+        if (r < 0)
+            fb_log("--clear-oneshot: %s", err);
+        printf("LoaderEntryOneShot: %s\n", r < 0 ? "cannot be read" : "not set");
+        return r < 0 ? FB_EXIT_FAILED : 0;
+    }
+    if ((r = fb_efivar_get(efivars, "LoaderEntrySelected", sel, sizeof(sel), &sel_len, err, sizeof(err))) <= 0) {
+        if (r < 0)
+            fb_log("--clear-oneshot: %s", err);
+        printf("LoaderEntryOneShot kept: LoaderEntrySelected %s\n", r < 0 ? "cannot be read" : "is not set");
+        return r < 0 ? FB_EXIT_FAILED : 0;
+    }
+    if (one_len != sel_len || memcmp(one, sel, one_len)) {
+        fb_log("--clear-oneshot: LoaderEntryOneShot differs from LoaderEntrySelected; not ours, kept");
+        printf("LoaderEntryOneShot kept: it differs from LoaderEntrySelected\n");
+        return 0;
+    }
+    if (fb_efivar_delete(efivars, "LoaderEntryOneShot", err, sizeof(err))) {
+        fb_log("--clear-oneshot: %s", err);
+        printf("LoaderEntryOneShot could not be deleted\n");
+        return FB_EXIT_FAILED;
+    }
+    printf("LoaderEntryOneShot deleted (it was LoaderEntrySelected)\n");
     return 0;
 }

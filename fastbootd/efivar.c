@@ -1,4 +1,4 @@
-/* gk3-fastbootd：Boot Loader Interface 变量（efivarfs）的写入，"Other systems"用（规格 8.11、9.1）。
+/* gk3-fastbootd：Boot Loader Interface 变量（efivarfs）的读写，"Other systems"与关机时撤销预置的 OneShot 用（规格 8.11、9.1、9.2）。
  *
  * 文件 <目录>/<名字>-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f（厂商 GUID 同 systemd-boot 与 Visor），内容 = 4 字节小端属性
  * + 数据；字符串数据为 UTF-16LE、以 00 00 结尾。我们写的变量一律 NV|BS|RT（0x7）。
@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "fbd.h"
@@ -149,4 +150,76 @@ restore:
             fb_log("efivar: %s", e2);
     }
     return -1;
+}
+
+int fb_efivar_get(const char *dir, const char *name, uint8_t *data, size_t cap, size_t *len, char *err, size_t err_len)
+{
+    char path[512];
+    uint8_t buf[4 + 2 * 256 + 1];
+    size_t got = 0;
+    int fd;
+
+    snprintf(path, sizeof(path), "%s/%s-" LOADER_GUID, dir, name);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT)
+            return 0;
+        seterr(err, err_len, "open %s: %s", path, strerror(errno));
+        return -1;
+    }
+    for (;;) {
+        ssize_t r = read(fd, buf + got, sizeof(buf) - got);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r < 0) {
+            seterr(err, err_len, "read %s: %s", path, strerror(errno));
+            close(fd);
+            return -1;
+        }
+        if (r == 0)
+            break;
+        got += (size_t)r;
+        if (got == sizeof(buf))
+            break;
+    }
+    close(fd);
+    /* 属性之后至少要有一个 UTF-16 字符的位置；超过 256 个字符的值我们不认（条目 ID 远短于此） */
+    if (got < 4 + 2 || got == sizeof(buf) || got - 4 > cap) {
+        seterr(err, err_len, "%s has an unexpected size (%zu bytes)", path, got);
+        return -1;
+    }
+    memcpy(data, buf + 4, got - 4);
+    *len = got - 4;
+    return 1;
+}
+
+int fb_efivar_delete(const char *dir, const char *name, char *err, size_t err_len)
+{
+    char path[512];
+    struct stat st;
+
+    snprintf(path, sizeof(path), "%s/%s-" LOADER_GUID, dir, name);
+    if (stat(path, &st)) {
+        if (errno == ENOENT)
+            return 0;
+        seterr(err, err_len, "stat %s: %s", path, strerror(errno));
+        return -1;
+    }
+    /* LOADER GUID 的变量带 S_IMMUTABLE（内核的可删除名单里没有它），unlink 之前先清掉 */
+    if (set_immutable(path, false, err, err_len))
+        return -1;
+    if (unlink(path)) {
+        seterr(err, err_len, "unlink %s: %s", path, strerror(errno));
+        char e2[300];
+        if (set_immutable(path, true, e2, sizeof(e2)))
+            fb_log("efivar: %s", e2);
+        return -1;
+    }
+    /* efivarfs 的 unlink 就是一次 SetVariable(…, 0)：再 stat 一次，确认它真的不在了 */
+    if (!stat(path, &st)) {
+        seterr(err, err_len, "%s is still there after unlink", path);
+        return -1;
+    }
+    fb_log("efivar: %s deleted", name);
+    return 0;
 }

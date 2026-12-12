@@ -5,6 +5,7 @@
  *   子命令： gk3-fastbootd --wipe-data [--confirm]     恢复出厂（/init 先停掉常驻实例：同一块盘只有一个写者）
  *            gk3-fastbootd --clear-bcb                 只清 BCB
  *            gk3-fastbootd --loader-menu               "Other systems"：LoaderConfigTimeoutOneShot=menu-force
+ *            gk3-fastbootd --clear-oneshot             关机之前：撤销第二级预置的 LoaderEntryOneShot
  * 参数之外的输入：/init 导出的环境变量 GK3_WHY GK3_SLOT GK3_DISK GK3_BOOTVER GK3_FFS GK3_UDC GK3_RUN
  * （前四个 = cmdline 里的同名值；GK3_RUN 决定状态文件 $GK3_RUN/fastbootd.status），其余键自己读 /proc/cmdline。
  * 优先级：命令行选项 > 环境变量 > /proc/cmdline。
@@ -15,6 +16,7 @@
  *     --wipe-data [--confirm]  子命令：恢复出厂（boot-entry-design §4.4.3）。不带 --confirm 时自己判"免二次确认"
  *     --clear-bcb         子命令：只清 BCB（0–2 KiB），写后读回
  *     --loader-menu       子命令：写 BLI 变量 LoaderConfigTimeoutOneShot=menu-force（规格 8.11、9.1），读回；不碰盘
+ *     --clear-oneshot     子命令：LoaderEntryOneShot 等于 LoaderEntrySelected 时删除它（规格 9.2，关机之前）；不碰盘
  *     --efivars=<目录>    efivarfs 的位置（缺省 /sys/firmware/efi/efivars；主机测试给一个普通目录）
  *     --usb               起 USB 传输（缺省开）；不带 --usb-nosetup 时本进程自己建 configfs gadget g1 + 绑 UDC（开发用）
  *     --no-usb            不起 USB
@@ -134,7 +136,7 @@ static void *serve_thread(void *arg)
 int main(int argc, char **argv)
 {
     bool usb = true, usb_setup = true, tcp = false, kmsg = false, entry = true, confirm = false;
-    int tcp_port = 5554, sub = 0;   /* sub：0 常驻 / 1 --wipe-data / 2 --clear-bcb / 3 --loader-menu */
+    int tcp_port = 5554, sub = 0;   /* sub：0 常驻 / 1 --wipe-data / 2 --clear-bcb / 3 --loader-menu / 4 --clear-oneshot */
     const char *udc = NULL, *ffs = NULL, *cmdline_file = "/proc/cmdline", *logfile = NULL, *status = NULL;
     const char *efivars = "/sys/firmware/efi/efivars";
     static char cl[8192], v[256], disk_uuid[64], esp_uuid[64], status_buf[300];
@@ -164,6 +166,8 @@ int main(int argc, char **argv)
             sub = 2;
         else if (!strcmp(a, "--loader-menu"))
             sub = 3;
+        else if (!strcmp(a, "--clear-oneshot"))
+            sub = 4;
         else if ((x = OPT("--efivars")))
             efivars = x;
         else if (!strcmp(a, "--usb"))
@@ -265,12 +269,15 @@ int main(int argc, char **argv)
 
     fb_log("gk3-fastbootd %s %s: why=%s slot=%d bootver=%s disk=%s esp=%s dispatch=%d usb=%d%s tcp=%d", GK3FB_VERSION,
            sub == 1 ? (confirm ? "--wipe-data --confirm" : "--wipe-data") : sub == 2 ? "--clear-bcb"
-                                                                         : sub == 3 ? "--loader-menu" : "starting",
+                                                                         : sub == 3 ? "--loader-menu"
+                                                                         : sub == 4 ? "--clear-oneshot" : "starting",
            G.why[0] ? G.why : "-", G.slot_hint, G.bootver[0] ? G.bootver : "-", disk_uuid[0] ? disk_uuid : "(scan)",
            esp_uuid[0] ? esp_uuid : "(probe)", G.dispatch, usb, usb_setup ? "" : " (nosetup)", tcp);
 
     if (sub == 3)
         return fb_sub_loader_menu(efivars);     /* 不碰盘：不找目标盘 */
+    if (sub == 4)
+        return fb_sub_clear_oneshot(efivars);   /* 同上 */
 
     fb_disk_open(&G.disk, &G.dopt);
     if (!G.disk.ok)

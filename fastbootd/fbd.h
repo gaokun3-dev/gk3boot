@@ -288,11 +288,19 @@ int fb_sub_wipe(bool confirm);
 int fb_sub_clear_bcb(void);
 /* --loader-menu：LoaderConfigTimeoutOneShot=menu-force（"Other systems"，规格 8.11）。efivars = efivarfs 的目录 */
 int fb_sub_loader_menu(const char *efivars);
+/* --clear-oneshot：关机之前，LoaderEntryOneShot 等于 LoaderEntrySelected 时删除它（同 HAL 正常关机，规格 9.2）。
+ * 第二级交给执行端之前预置了它（P6），不删的话下一次开机直接进这个条目，而不是外层的默认项 */
+int fb_sub_clear_oneshot(const char *efivars);
 
 /* ------------------------------------------------------------------ BLI 变量（efivar.c） */
 
 /* 写字符串变量 <efivars>/<name>-<LOADER GUID>：属性 NV|BS|RT，UTF-16LE + 结尾 NUL，规格 9.1 的写法（清 immutable、
  * 一次 write、读回比对、设回 immutable）。返回 0 成功；-1 失败（err 写原因）。 */
 int fb_efivar_set_str(const char *dir, const char *name, const char *val, char *err, size_t err_len);
+/* 读变量的数据（去掉 4 字节属性，原样的 UTF-16LE 字节）到 data（cap 字节）。返回 1 = 读到（*len = 字节数）；0 = 不存在；
+ * -1 = 出错或大小不对（err 写原因） */
+int fb_efivar_get(const char *dir, const char *name, uint8_t *data, size_t cap, size_t *len, char *err, size_t err_len);
+/* 删除变量：清 immutable、unlink、再 stat 确认已不在。本来就不在算成功。返回 0 / -1（err 写原因） */
+int fb_efivar_delete(const char *dir, const char *name, char *err, size_t err_len);
 
 #endif

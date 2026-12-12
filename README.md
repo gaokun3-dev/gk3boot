@@ -46,7 +46,7 @@ UEFI固件
 │   ├── stage1/            # 第一级（gk3boot-stage1.efi）
 │   ├── boot/              # 第二级（gk3boot.efi）：选槽与分派、Linux EFI Stub交接（handoff.{c,h}）、启动菜单（menu.{c,h}、mkfont.py）
 │   └── probe/             # gk3probe.efi：只读硬件探针（BlockIo、GPT、misc、boot_x、Watchdog与ResetSystem）
-├── fastbootd/             # gk3-fastbootd：Fastboot协议守护进程与--wipe-data / --clear-bcb / --loader-menu子命令
+├── fastbootd/             # gk3-fastbootd：Fastboot协议守护进程与--wipe-data / --clear-bcb / --loader-menu / --clear-oneshot子命令
 ├── initramfs/             # fastboot.img的构建脚本、PID 1（/init）与辅助工具gk3-fbi
 ├── test/                  # 单元测试（libgk3core）、AOSP对照测试、gk3-misc测试、fastbootd测试与实机向量
 ├── qemu/                  # AAVMF + systemd-boot + NVMe整盘的QEMU端到端测试（测试盘生成、判定脚本）
@@ -387,6 +387,8 @@ id=<16位小写十六进制，不为全0>
 
 不写的情况（只记日志）：外层的`LoaderFeatures`没有bit3（`ENTRY_ONESHOT`）；没有`LoaderEntrySelected`或它不是ASCII；条目是专用条目（带`gk3.action`或`gk3.initrd`）：它的ID就是专用条目自己，从执行端重启会再次进入执行端。写不进去时记异常日志，照常交接。正常启动Android时不预置：Android里的重启由HAL在开机时预置。
 
+关机时撤销：在执行端里关机（主菜单的Power off、Fastboot的`shutdown`（`powerdown`）命令、空闲关机）之前，`/init`调用`gk3-fastbootd --clear-oneshot`，`LoaderEntryOneShot`与`LoaderEntrySelected`的数据逐字节相同时删除它，否则不动（规则同HAL的正常关机）。不撤销的话，下一次按电源键外层直接启动这个条目，而不是它的默认项。已知限制：AOSP recovery与第三方Recovery里关机时无法撤销（它们不经我们的代码），下一次开机进入预置的条目。
+
 ### 5.8 第三方Recovery
 
 第三方Recovery（TWRP、OrangeFox等）不在任何boot分区里，是ESP上的独立ramdisk。普通A/B设备的bootloader按BCAB选槽并把`androidboot.slot_suffix`注入cmdline，recovery拿到的槽必然等于设备实际的活跃槽；而写死在独立条目里的`androidboot.slot_suffix`在OTA换槽之后不会更新，recovery会按过时的槽读取逻辑分区元数据，挂载失败（内核报`bad geometry: block count X exceeds size of device`）。
@@ -433,6 +435,7 @@ id=<16位小写十六进制，不为全0>
 | `--wipe-data` | `0`=已擦除并清空BCB；`3`=免确认的条件不成立，需在界面二次确认（随后调用`--wipe-data --confirm`）；`4`=被VAB守卫拒绝；`5`=I/O错误或盘的唯一性校验失败 |
 | `--clear-bcb` | `0`=BCB已清空（写后读回）；`5`=同上 |
 | `--loader-menu` | `0`=已写入`LoaderConfigTimeoutOneShot=menu-force`；`5`=写不进去（stdout写明原因）。不碰盘 |
+| `--clear-oneshot` | `0`=`LoaderEntryOneShot`等于`LoaderEntrySelected`、已删除（unlink之后再确认不在），或不需要删除（没有`LoaderEntryOneShot`、没有`LoaderEntrySelected`、两者不同）；`5`=读不了或删不掉。`/init`在每次关机之前调用（§5.7），失败只记日志。不碰盘 |
 
 ### 6.3 主菜单
 

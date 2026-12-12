@@ -705,6 +705,44 @@ check "--confirm 不跟 --wipe-data ⇒ 用法错 2（得到 $RC）" test "$RC" 
 sums "$W/a.img" "$MA" "$W/lm1.json"
 check "--loader-menu 不碰盘：整盘一字节不变" same_except "$W/lm0.json" "$W/lm1.json" ''
 
+group "子命令 --clear-oneshot（关机之前撤销预置的 LoaderEntryOneShot，规格 9.2 / P6）"
+G4=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+ONE=$EV/LoaderEntryOneShot-$G4
+SEL=$EV/LoaderEntrySelected-$G4
+putvar() {   # putvar <文件> <属性字节> <值>：4 字节属性 + UTF-16LE 值 + 00 00
+    python3 -c "import sys;open(sys.argv[1],'wb').write(bytes([int(sys.argv[2],0),0,0,0])+(sys.argv[3]+'\0').encode('utf-16-le'))" "$1" "$2" "$3"
+}
+sums "$W/a.img" "$MA" "$W/co0.json"
+putvar "$SEL" 0x6 gk3-android; putvar "$ONE" 0x7 gk3-android
+sub "$CL_A" --clear-oneshot --efivars="$EV"
+check "OneShot = Selected（属性不同、数据相同）⇒ 删除，退出码 0（得到 $RC）" test "$RC" = 0
+check "  文件已不在" test ! -e "$ONE"
+check "  stdout：LoaderEntryOneShot deleted" out_has "LoaderEntryOneShot deleted"
+check "  Selected 不动" test -e "$SEL"
+putvar "$ONE" 0x7 windows-boot-manager
+sub "$CL_A" --clear-oneshot --efivars="$EV"
+check "OneShot ≠ Selected（别人写的）⇒ 不删，退出码 0（得到 $RC）" sh -c "[ '$RC' = 0 ] && [ -e '$ONE' ]"
+check "  stdout 说明不删的原因" out_has "it differs from LoaderEntrySelected"
+putvar "$ONE" 0x7 gk3-android-x
+sub "$CL_A" --clear-oneshot --efivars="$EV"
+check "OneShot 只是以 Selected 开头 ⇒ 不删" sh -c "[ '$RC' = 0 ] && [ -e '$ONE' ]"
+putvar "$ONE" 0x7 gk3-android; rm -f "$SEL"
+sub "$CL_A" --clear-oneshot --efivars="$EV"
+check "没有 Selected ⇒ 不删，退出码 0（得到 $RC）" sh -c "[ '$RC' = 0 ] && [ -e '$ONE' ]"
+check "  stdout：LoaderEntrySelected is not set" out_has "LoaderEntrySelected is not set"
+rm -f "$ONE"; putvar "$SEL" 0x6 gk3-android
+sub "$CL_A" --clear-oneshot --efivars="$EV"
+check "没有 OneShot ⇒ 什么都不做，退出码 0（得到 $RC）" test "$RC" = 0
+check "  stdout：LoaderEntryOneShot: not set" out_has "LoaderEntryOneShot: not set"
+python3 -c "import sys;open(sys.argv[1],'wb').write(b'\x07\0')" "$ONE"
+sub "$CL_A" --clear-oneshot --efivars="$EV"
+check "OneShot 大小不对（2 字节）⇒ 读不了，不删，退出码 5（得到 $RC）" sh -c "[ '$RC' = 5 ] && [ -e '$ONE' ]"
+rm -f "$ONE" "$SEL"
+sub "$CL_A" --clear-oneshot --efivars="$W/no-efivars"
+check "efivarfs 不可用（目录不在）⇒ 等于没有 OneShot，退出码 0（得到 $RC）" test "$RC" = 0
+sums "$W/a.img" "$MA" "$W/co1.json"
+check "--clear-oneshot 不碰盘：整盘一字节不变" same_except "$W/co0.json" "$W/co1.json" ''
+
 # ======================================================================== 双系统
 group "双系统布局（Windows ESP、MSR、两个 Basic data partition）"
 MD=$W/d/manifest.json
