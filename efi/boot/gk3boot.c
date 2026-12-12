@@ -41,6 +41,10 @@
  * 当时可用的项（"启动 Android" = 冷复位重试）。菜单连续 300 秒没有输入就关机；没有 GOP 时 60 秒后关机。除了用户选的项，
  * 不冷复位、不返回外层：返回或复位都会让外层再次启动我们，形成无人值守的重启循环。
  *
+ * 预置 LoaderEntryOneShot（规格 P6）：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，以及 fail-open 菜单里
+ * "启动 Android"冷复位之前，把它写成外层这次开机写下的 LoaderEntrySelected，从那里重启仍回到这个条目，不进外层的默认项。
+ * 专用条目（带 gk3.action / gk3.initrd）不写：那个 ID 就是专用条目自己。
+ *
  * LoadOptions（条目的 options 行，空格分隔；第一级原样转交）：
  *   gk3.observe=0|1   1 = 观察模式；0 或不带 = 动作模式
  *   gk3.dispatch=0|1  BCB 分派开关（缺省 = 编译期 GK3BOOT_DISPATCH_DEFAULT，出厂 1；0 只用于调试）
@@ -107,6 +111,7 @@ static unsigned g_hint;                /* 生效的 hint（step_misc 定：gk3.h
 static char g_serial[64];              /* SMBIOS的整机序列号（step_serial），最长63个字符，与gk3-fastbootd的G.serial相同；空 = 不传 */
 static bool g_fox;                     /* gk3.initrd 给了：这一趟是启动 ESP 上的第三方 recovery（不碰 BCB / tries） */
 static bool g_menu;                    /* 开机时按着电源键再按音量键（或给了 gk3.menupick）：动作模式里在分派之前弹启动菜单 */
+static const char *g_dedicated;        /* 专用条目（"gk3.action" / "gk3.initrd"，条目自己带的）；NULL = 不是。不预置 OneShot */
 
 #define MS() ((unsigned long long)(gk3_us_since(T0) / 1000u))
 #define MSF(us) (unsigned long long)((us) / 1000u), (unsigned long long)((us) / 100u % 10u)
@@ -327,6 +332,7 @@ static void step_header(void)
         if (str_cmp(v, "fastboot") && str_cmp(v, "menu"))
             fail_open("options", "gk3.action=%s is not fastboot|menu", v);
         gk3_memcpy(opt.action, v, gk3_strlen(v) + 1);
+        g_dedicated = "gk3.action";
     }
     if (opt_get(opts, "gk3.fbtcp=", v, sizeof(v))) {
         if ((b = opt_bool(v)) < 0)
@@ -339,6 +345,7 @@ static void step_header(void)
         if (!ip[0])
             fail_open("options", "gk3.initrd= is empty");
         gk3_memcpy(opt.initrd, ip, gk3_strlen(ip) + 1);
+        g_dedicated = "gk3.initrd";
     }
     if (opt_get(opts, "gk3.touchmap=", v, sizeof(v))) {
         if (v[0] < '0' || v[0] > '7' || v[1])
@@ -1587,6 +1594,46 @@ static void step_cmdline(void)
 
 /* ------------------------------------------------------------------ 5. 交接与 fail-open 菜单 */
 
+/* 规格 P6：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，以及 fail-open 菜单的"启动 Android"冷复位之前，
+ * 把 LoaderEntryOneShot 写成外层这次开机写下的 LoaderEntrySelected（只用标准变量与外层自己给的 ID）。从那里重启
+ * 仍回到这个条目，不进外层的默认项（可能是别的系统，例如恢复出厂设置之后）。外层读到 OneShot 就删，所以每次都写。
+ * 不写的情况（只记日志）：专用条目（它的 ID 就是专用条目自己，从执行端重启会再进执行端）；外层的 LoaderFeatures 没有
+ * ENTRY_ONESHOT（不会消费它，写了就一直留着）；没有 LoaderEntrySelected，或它不是 ASCII（gk3_bli_get 把非 ASCII 记成
+ * '?'，照写就成了另一个 ID）。写不进去只记异常，照常交接 / 复位。观察模式同样写：观察模式走到这里的只有用户在
+ * fail-open 菜单里选的项（规格 8.6）。 */
+static void preset_oneshot(const char *before)
+{
+    static char sel[96];
+    uint64_t f = 0;
+    EFI_STATUS st;
+    if (g_dedicated) {
+        gk3_logf("oneshot: LoaderEntryOneShot not written before %s: dedicated entry (%s)\n", before, g_dedicated);
+        return;
+    }
+    if (!gk3_bli_features(&f) || !(f & GK3_BLI_FEAT_ENTRY_ONESHOT)) {
+        gk3_logf("oneshot: LoaderEntryOneShot not written before %s: the boot manager does not support it "
+                 "(LoaderFeatures 0x%llx)\n", before, (unsigned long long)f);
+        return;
+    }
+    st = gk3_bli_get(u"LoaderEntrySelected", sel, sizeof(sel));
+    bool ascii = true;
+    for (const char *c = sel; *c; c++)
+        if (*c == '?')
+            ascii = false;
+    if (EFI_ERROR(st) || !sel[0] || !ascii) {
+        gk3_logf("oneshot: LoaderEntryOneShot not written before %s: LoaderEntrySelected %s\n", before,
+                 EFI_ERROR(st) ? gk3_efi_strerror(st) : !sel[0] ? "is empty" : "is not plain ASCII");
+        return;
+    }
+    st = gk3_bli_set(u"LoaderEntryOneShot", sel);
+    if (EFI_ERROR(st))
+        anomaly("oneshot: writing LoaderEntryOneShot=%s before %s failed: %s; a reboot from there starts the boot "
+                "manager's default entry", sel, before, gk3_efi_strerror(st));
+    else
+        gk3_logf("oneshot: LoaderEntryOneShot=%s (LoaderEntrySelected) written before %s (read back OK)\n", sel,
+                 before);
+}
+
 /* 按选好的（ex.why：执行端；g_fox：第三方 recovery；g_recovery：boot_x 里的 recovery；否则 Android）交接。
  * 只有失败才回来 —— 那时 fail-open，换成新的原因。 */
 static void __attribute__((noreturn)) boot_selected(void)
@@ -1605,6 +1652,7 @@ static void __attribute__((noreturn)) boot_selected(void)
         L.dtb = boot.img + b->dtb_off;
         L.dtb_len = b->dtb_size;
         L.cmdline = ex.cmdline16;
+        preset_oneshot("the executor");
         gk3_logf("gk3boot: booting the executor (why=%s) with boot_%c's kernel via H2 (t=%llu ms)\n", ex.why,
                  'a' + boot.slot, MS());
         EFI_STATUS r = gk3_linux_boot(&L, pre_start, &stage);
@@ -1629,9 +1677,12 @@ static void __attribute__((noreturn)) boot_selected(void)
     if (g_fox) {
         L.initrd = fox.img;
         L.initrd_len = fox.len;
+        preset_oneshot("the third-party recovery");
         gk3_logf("gk3boot: booting the third-party recovery from %s with boot_%c's kernel via H2 (t=%llu ms)\n",
                  opt.initrd, 'a' + boot.slot, MS());
     } else {
+        if (g_recovery)
+            preset_oneshot("the recovery");
         gk3_logf("gk3boot: booting boot_%c%s via H2 (t=%llu ms)\n", 'a' + g_slot, g_recovery ? " (recovery)" : "",
                  MS());
     }
@@ -1640,9 +1691,11 @@ static void __attribute__((noreturn)) boot_selected(void)
     fail_open("handoff", "%s: %s", stage, gk3_efi_strerror(r));
 }
 
-/* fail-open 菜单里选了"启动 Android"：重试 —— 冷复位，外层再走一遍（试启动已标失败时第一级改加载当前版本） */
+/* fail-open 菜单里选了"启动 Android"：重试 —— 预置 OneShot（规格 P6）后冷复位，外层再走一遍这个条目（试启动已标失败时
+ * 第一级改加载当前版本） */
 static void __attribute__((noreturn)) retry_android(void)
 {
+    preset_oneshot("the retry");
     gk3_logf("fail-open: start Android again: ResetSystem(EfiResetCold) t=%llu ms\n", MS());
     gk3_log_close(&g_log);
     gk3_rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
