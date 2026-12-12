@@ -207,16 +207,11 @@ typedef struct {
 /* 找到并挂上（rw）ESP。err 写原因。 */
 int fb_esp_open(fb_esp *e, fb_disk *d, const fb_esp_opts *o, char *err, size_t err_len);
 void fb_esp_close(fb_esp *e);
-/* 刷 boot_x 之后：把 kernel / ramdisk / dtb / cmdline.txt 写进该槽直连条目指向的 slot_x/，同步条目 options。
- * img 是完整 boot.img（已通过 SHA1(id) 校验）。info 回调把进度 / 结果发给主机。 */
+/* 刷 boot_x 之后：该槽有直连条目（迁移尚未完成的旧布局，规格 P17）时把 kernel / ramdisk / dtb / cmdline.txt 写进
+ * 它指向的 slot_x/、同步条目 options。img 是完整 boot.img（已通过 SHA1(id) 校验）。info 回调把进度 / 结果发给主机。
+ * 返回 0 = 同步好了；1 = 这一槽没有直连条目，什么都没写；-1 = 失败（err 写原因）。 */
 int fb_esp_sync_slot(fb_esp *e, unsigned slot, const uint8_t *img, size_t img_len, const gk3_bootimg *b,
                      void (*info)(void *ctx, const char *msg), void *ctx, char *err, size_t err_len);
-/* loader.conf 的 default 改成 *-android-<x>.conf（照 boot_control/EspSlot.cpp:SetEspDefaultSlot）。 */
-int fb_esp_set_default(fb_esp *e, unsigned slot, char *err, size_t err_len);
-/* 读 loader.conf 的 default 值（getvar gk3-esp-default）。 */
-int fb_esp_get_default(fb_esp *e, char *out, size_t out_len);
-/* slot_x/{Image,gaokun3.dtb,ramdisk.img} 存在且非空（set_active 守卫 ③）。 */
-int fb_esp_slot_present(fb_esp *e, unsigned slot, char *err, size_t err_len);
 
 /* ------------------------------------------------------------------ 协议与命令（proto.c / cmds.c / vars.c） */
 
@@ -291,5 +286,13 @@ const char *fb_ctx_last_fail(fb_ctx *c);
 /* 子命令（sub.c）：/init 在停掉常驻实例之后调（同一块盘只有一个写者）。返回退出码。 */
 int fb_sub_wipe(bool confirm);
 int fb_sub_clear_bcb(void);
+/* --loader-menu：LoaderConfigTimeoutOneShot=menu-force（"Other systems"，规格 8.11）。efivars = efivarfs 的目录 */
+int fb_sub_loader_menu(const char *efivars);
+
+/* ------------------------------------------------------------------ BLI 变量（efivar.c） */
+
+/* 写字符串变量 <efivars>/<name>-<LOADER GUID>：属性 NV|BS|RT，UTF-16LE + 结尾 NUL，规格 9.1 的写法（清 immutable、
+ * 一次 write、读回比对、设回 immutable）。返回 0 成功；-1 失败（err 写原因）。 */
+int fb_efivar_set_str(const char *dir, const char *name, const char *val, char *err, size_t err_len);
 
 #endif

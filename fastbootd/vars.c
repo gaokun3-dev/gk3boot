@@ -230,23 +230,6 @@ static int v_diskerr(const char *a, char *o, size_t n)
     return 0;
 }
 static int v_entry(const char *a, char *o, size_t n) { (void)a; snprintf(o, n, "%s", G.entry_note); return 0; }
-static int v_espdef(const char *a, char *o, size_t n)
-{
-    fb_esp esp;
-    char err[256];
-    (void)a;
-    if (fb_esp_open(&esp, &G.disk, &G.eopt, err, sizeof(err))) {
-        snprintf(o, n, "%s", err);
-        return -1;
-    }
-    if (fb_esp_get_default(&esp, o, n)) {
-        snprintf(o, n, "loader.conf has no default line");
-        fb_esp_close(&esp);
-        return -1;
-    }
-    fb_esp_close(&esp);
-    return 0;
-}
 
 typedef struct {
     const char *name;
@@ -287,7 +270,6 @@ static const var VARS[] = {
     {"gk3-disk-ok", v_diskok, NULL},
     {"gk3-disk-error", v_diskerr, NULL},
     {"gk3-entry", v_entry, NULL},
-    {"gk3-esp-default", v_espdef, NULL},
 };
 
 void fb_cmd_getvar(fb_ctx *c, const char *arg)

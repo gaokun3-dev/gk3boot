@@ -106,6 +106,45 @@ case "$SLOT" in a|b) ;; *) SLOT=? ;; esac
 log "start: mode=$MODE why=$WHY slot=$SLOT bootver=$BOOTVER disk=$DISK"
 [ "$MODE" = fastboot ] || log "warning: gk3.mode is '$MODE', not 'fastboot' - continuing anyway"
 
+# ------------------------------------------------------------------ 外层的 BLI 变量（efivarfs）
+
+# 规格 8.11："Other systems"要写外层（systemd-boot / Visor）的 Boot Loader Interface 变量。挂载在测试钩子之后（测试内核的
+# efivarfs 可能是模块，由钩子加载）。uefisecapp 可能晚于这里才注册（挂载返回 EOPNOTSUPP）：每 100 ms 重试，最多 5 秒；
+# 仍失败只记日志，菜单里不出现 "Other systems"。挂载点由内核在 EFI 启动时创建，它不在 = 不是 EFI 启动（QEMU 直接引导
+# 内核的测试），不等。
+efivars_mount() {
+    local i=0 e=
+    if [ ! -d /sys/firmware/efi/efivars ]; then
+        log "efivarfs: /sys/firmware/efi/efivars does not exist (not an EFI boot)"
+        return 1
+    fi
+    while [ $i -lt 50 ]; do
+        e=$(mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>&1) && {
+            log "efivarfs: mounted (after $((i * 100)) ms)"
+            return 0
+        }
+        i=$((i + 1))
+        sleep 0.1
+    done
+    log "efivarfs: mount failed for 5 s: $e"
+    return 1
+}
+# 外层的 LoaderFeatures 有 bit1（CONFIG_TIMEOUT_ONE_SHOT）才列 "Other systems"（同第二级的启动菜单）。
+# 只看十六进制的最后一位（bit1 在其中），不做算术：PID 1 的 shell 遇到算术错误会退出（= 内核 panic）。
+BLI_OTHER=0
+if efivars_mount && command -v gk3-fbi > /dev/null; then
+    if bli=$(gk3-fbi bli 2>> "$LOG"); then
+        f=${bli#features=0x}; f=${f%% *}
+        case "$f" in
+            ""|*[!0-9a-fA-F]*) ;;
+            *[2367abefABEF]) BLI_OTHER=1 ;;
+        esac
+        log "bli: $bli -> Other systems $([ "$BLI_OTHER" = 1 ] && echo listed || echo not listed)"
+    else
+        log "bli: boot manager variables not readable - Other systems not listed"
+    fi
+fi
+
 [ "$GK3_QUIET" = 1 ] && dmesg -n 1 2>/dev/null
 
 # ------------------------------------------------------------------ 电源：不挂起
@@ -481,8 +520,10 @@ build_main() {
     fi
     menu_add reset    "Factory reset (erase all user data)"
     menu_add log      "Show log"
+    [ "$BLI_OTHER" = 1 ] && menu_add other "Other systems"
     menu_add poweroff "Power off"
 }
+MAIN_NOTE=
 draw_main() {
     case "$WHY" in
         bootloader|fastboot) echo "FASTBOOT MODE" ;;
@@ -493,6 +534,7 @@ draw_main() {
     echo "$STATUS_TXT"
     usb_line
     fbd_line
+    [ -n "$MAIN_NOTE" ] && echo "Note:    $MAIN_NOTE"
     if [ "$GK3_IDLE_TIMEOUT" -ge 120 ] 2>/dev/null; then
         echo "Idle:    powers off after $((GK3_IDLE_TIMEOUT / 60)) min without a host connection or key press"
     elif [ "$GK3_IDLE_TIMEOUT" -gt 0 ] 2>/dev/null; then
@@ -604,6 +646,18 @@ do_wipe_confirmed() {
     fi
 }
 
+# "Other systems"（规格 8.11）：gk3-fastbootd --loader-menu 写 LoaderConfigTimeoutOneShot=menu-force（读回）后重启，外层
+# 下次开机显示菜单、不倒计时。写不进去时留在主菜单，显示原因，守护进程重新起来。
+do_other_systems() {
+    screen_msg "Other systems" "Setting the boot manager variable..."
+    if fbd_sub --loader-menu; then
+        do_reboot "user chose Other systems"
+    fi
+    MAIN_NOTE=${SUB_OUT:-"Cannot set the boot manager variable - see Show log"}
+    goto main
+    fbd_start "restarted after Other systems failed"
+}
+
 activate() {
     local a
     a=$(menu_act)
@@ -611,6 +665,7 @@ activate() {
     case "$a" in
         reboot|tryagain) reboot_to_android ;;
         cancel_reboot) reboot_to_android declined ;;
+        other) do_other_systems ;;
         poweroff) do_poweroff "user chose Power off" ;;
         restart)
             screen_msg "Restarting fastboot" ""

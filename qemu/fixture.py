@@ -882,6 +882,12 @@ echo "[test-hook] net: $(busybox ip -o -4 addr show 2>/dev/null | tr '
 # 守护进程的日志抄到串口（判定用）
 ( while [ ! -f /run/gk3/fastbootd.log ]; do sleep 0.2; done; tail -n +1 -f /run/gk3/fastbootd.log | sed 's/^/[fbd] /' > /dev/console ) &
 """
+# exec-initrd --keys：/init 建好按键 FIFO 之后，按顺序往里写这些词（同 gk3-fbi keyd 的一行一个词：up / down / ok / back）。
+# /init 以读写方式打开 FIFO，主循环之前写进去的词留在管道里，按顺序读到。
+EXEC_HOOK_KEYS = r"""# 按键（测试）：主菜单上要按的键
+( i=0; while [ ! -p /run/gk3/keys.fifo ] && [ $i -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; sleep 2
+  for k in %(keys)s; do echo "[test-hook] key $k" > /dev/console; echo "$k" > /run/gk3/keys.fifo; sleep 1; done ) &
+"""
 
 
 def cmd_exec_initrd(a):
@@ -889,8 +895,13 @@ def cmd_exec_initrd(a):
     与 initramfs/test/qemu_fbi.py 同一种做法）。overlay 只多出 test-hook 与测试内核的模块，不替换被测的任何文件。"""
     order = [m.strip() for m in open(os.path.join(a.modules, "order")) if m.strip()]
     mods = [m for m in order if not m.startswith(("drm", "virtio-gpu", "virtio_gpu", "virtio_dma_buf"))]
+    hook = EXEC_HOOK % dict(mods=" ".join(mods))
+    if a.keys:
+        if not all(k in ("up", "down", "ok", "back") for k in a.keys.split()):
+            die("--keys: only up / down / ok / back")
+        hook += EXEC_HOOK_KEYS % dict(keys=a.keys)
     ents = [("etc", 0o040755, b"", 0, 0), ("etc/gk3-fbi", 0o040755, b"", 0, 0),
-            ("etc/gk3-fbi/test-hook", 0o100644, (EXEC_HOOK % dict(mods=" ".join(mods))).encode(), 0, 0),
+            ("etc/gk3-fbi/test-hook", 0o100644, hook.encode(), 0, 0),
             ("lib", 0o040755, b"", 0, 0), ("lib/modules-test", 0o040755, b"", 0, 0)]
     for m in mods:
         ents.append(("lib/modules-test/" + m, 0o100644, open(os.path.join(a.modules, m), "rb").read(), 0, 0))
@@ -1085,6 +1096,7 @@ def main():
     p.add_argument("--img", required=True)
     p.add_argument("--modules", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--keys", help="/init 的主菜单上依次按的键（空格分隔：up / down / ok / back）")
     p = sp.add_parser("fdt-mark")
     p.add_argument("input")
     p.add_argument("out")

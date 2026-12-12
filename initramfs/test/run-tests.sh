@@ -26,8 +26,9 @@ mkdir -p "$CACHE" "$W"
 
 # —— 1. 测试内核 + 模块 ——
 # 前 8 个给 S7b 的场景；nvme / virtio_net / vfat + NLS 给 S7c 的端到端（gk3boot 夹具的盘是 NVMe，宿主 fastboot 走
-# TCP，守护进程同步 ESP 要挂 vfat）。带 ? 的是"有就带、没有不算错"（内建或这个内核没编）。清单变了缓存作废。
-WANT="configfs libcomposite usb_f_fs dummy_hcd evdev virtio_input virtio_blk virtio_gpu nvme virtio_net vfat ?nls_cp437 ?nls_ascii ?nls_utf8 ?nls_iso8859_1"
+# TCP，守护进程同步 ESP 要挂 vfat）；efivarfs 给 exec-other-systems（/init 挂它读写外层的 BLI 变量）。
+# 带 ? 的是"有就带、没有不算错"（内建或这个内核没编）。清单变了缓存作废。
+WANT="configfs libcomposite usb_f_fs dummy_hcd evdev virtio_input virtio_blk virtio_gpu nvme virtio_net vfat ?nls_cp437 ?nls_ascii ?nls_utf8 ?nls_iso8859_1 ?efivarfs"
 if [ ! -s "$CACHE/vmlinuz" ] || [ ! -d "$CACHE/modules" ] || [ "$(cat "$CACHE/modules/want" 2>/dev/null)" != "$WANT" ]; then
     echo "▶ 取测试内核（Debian linux-image-arm64 当前版本）"
     if [ -n "${GK3_DEBIAN_MIRROR:-}" ]; then

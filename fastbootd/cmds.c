@@ -254,7 +254,6 @@ static int do_set_active(fb_ctx *c, unsigned slot, bool from_flash)
     int sp = FB_P_SUPER;
     const char *le;
     gk3_bootimg b;
-    fb_esp esp;
     unsigned cur = G.cur_slot < 0 ? slot : (unsigned)G.cur_slot;
 
 #define REFUSE(...) do { if (from_flash) { fb_info(c, "set_active refused: " __VA_ARGS__); } \
@@ -283,29 +282,18 @@ static int do_set_active(fb_ctx *c, unsigned slot, bool from_flash)
     if (!gk3_slot_bootable(&si) && !G.flashed_boot[slot])
         REFUSE("slot _%c is marked unbootable (priority %u, tries %u, not successful); flash boot_%c in this session first",
                'a' + slot, si.priority, si.tries, 'a' + slot);
-    /* ⑤ ESP 上 slot_x 的三个文件在（直连回落要用，boot-entry-design §4.4.2） */
-    {
-        char err[256];
-        if (fb_esp_open(&esp, &G.disk, &G.eopt, err, sizeof(err)))
-            REFUSE("ESP: %s", err);
-        if (fb_esp_slot_present(&esp, slot, err, sizeof(err))) {
-            fb_esp_close(&esp);
-            REFUSE("%s", err);
-        }
-    }
+    /* 不看 ESP（规格 8.11）：新布局没有 ESP 副本；迁移期间两槽的旧入口条目都经第一级、由第二级按 BCAB 选槽，
+     * 直连条目只是迁移完成之前额外保留的启动路径。loader.conf 的 default 也不改：默认项归外层与 Android 里的设置管。 */
     if (st == GK3_MERGE_SNAPSHOTTED)
         fb_info(c, "Changing the active slot with a snapshot applied may cancel the update.");   /* commands.cpp:363-366 */
 
     memcpy(nb, bc, 32);
     gk3_bcab_set_active(nb, slot, cur);
     if (memcmp(nb, bc, 32)) {
-        if (precheck(c)) {
-            fb_esp_close(&esp);
+        if (precheck(c))
             return -1;
-        }
         fb_info(c, "misc: bootloader_control _%c -> priority 15 / tries 6 (libboot_control SetActiveBootSlot)", 'a' + slot);
         if (fb_misc_write(&G.disk, GK3_MISC_BCAB_OFF, nb, 32)) {
-            fb_esp_close(&esp);
             if (from_flash)
                 fb_info(c, "writing bootloader_control failed: %s", strerror(errno));
             else
@@ -313,15 +301,6 @@ static int do_set_active(fb_ctx *c, unsigned slot, bool from_flash)
             return -1;
         }
     }
-    {
-        char err[256];
-        if (fb_esp_set_default(&esp, slot, err, sizeof(err)))
-            fb_info(c, "WARNING: misc now selects _%c, but loader.conf default was not updated (%s); "
-                       "gk3boot follows misc, the boot HAL re-syncs default on the next boot", 'a' + slot, err);
-        else
-            fb_info(c, "ESP: loader.conf default *-android-%c.conf", 'a' + slot);
-    }
-    fb_esp_close(&esp);
     G.cur_slot = (int)slot;
     return 0;
 #undef REFUSE
@@ -469,18 +448,22 @@ static void cmd_flash(fb_ctx *c, const char *name)
     if (write_image(c, pi, &lowest))
         return;
     if (pi == FB_P_BOOT_A || pi == FB_P_BOOT_B) {
+        /* ESP 副本只在这一槽的直连条目存在时同步（迁移尚未完成的旧布局，规格 8.11 / P17）；没有就跳过，不算失败 */
         unsigned slot = pi == FB_P_BOOT_B;
         fb_esp esp;
         char err[256];
+        int r = -1;
         G.flashed_boot[slot] = true;
-        if (fb_esp_open(&esp, &G.disk, &G.eopt, err, sizeof(err)) ||
-            fb_esp_sync_slot(&esp, slot, G.dl, G.dl_len, &b, fb_info_cb, c, err, sizeof(err))) {
-            fb_esp_close(&esp);
+        if (!fb_esp_open(&esp, &G.disk, &G.eopt, err, sizeof(err)))
+            r = fb_esp_sync_slot(&esp, slot, G.dl, G.dl_len, &b, fb_info_cb, c, err, sizeof(err));
+        fb_esp_close(&esp);
+        if (r < 0) {
             fb_fail(c, "boot_%c written and verified, but the ESP copy was NOT updated (%s); gk3boot boots from the partition, "
                        "only the direct fallback entry still has the old kernel", 'a' + slot, err);
             return;
         }
-        fb_esp_close(&esp);
+        if (r > 0)
+            fb_info(c, "ESP: no direct entries, nothing to sync");
     } else if (pi == FB_P_SUPER) {
         G.flashed_super = true;
         if (lowest < (1u << 20))
@@ -753,10 +736,9 @@ static void device_info(fb_ctx *c)
     }
     {
         fb_esp esp;
-        char err[256], def[128];
+        char err[256];
         if (fb_esp_open(&esp, &G.disk, &G.eopt, err, sizeof(err)) == 0) {
-            fb_esp_get_default(&esp, def, sizeof(def));
-            fb_info(c, "ESP: %s %s, loader.conf default '%s'", esp.dev[0] ? esp.dev : esp.root, esp.partuuid, def);
+            fb_info(c, "ESP: %s %s", esp.dev[0] ? esp.dev : esp.root, esp.partuuid[0] ? esp.partuuid : "-");
             fb_esp_close(&esp);
         } else {
             fb_info(c, "ESP: %s", err);

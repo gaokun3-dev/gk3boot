@@ -3,6 +3,8 @@
  *   --wipe-data            恢复出厂。自己判"免二次确认"：成立就擦 → 0；不成立 → 3（/init 显示确认页）
  *   --wipe-data --confirm  用户已在确认页确认：照擦 → 0
  *   --clear-bcb            只清 BCB → 0
+ *   --loader-menu          "Other systems"：写 LoaderConfigTimeoutOneShot=menu-force（规格 8.11）→ 0；写不进去 → 5。
+ *                          不碰盘（也不找目标盘）
  * 两种 --wipe-data 都先过守卫（合并中 / 更新待验证 → 4）；没有目标盘、读写出错 → 5。
  * stdout 只打一两行英文（/init 原样显示在界面上）；过程照常进日志（stderr → /run/gk3/fastbootd.log）。
  *
@@ -160,5 +162,19 @@ int fb_sub_clear_bcb(void)
     }
     fb_log("clear-bcb: BCB '%s' (%s) cleared", bi.command, gk3_bcb_kind_name(bi.kind));
     printf("Boot request '%s' cleared.\n", bi.command);
+    return 0;
+}
+
+/* "Other systems"：外层（systemd-boot / Visor）下次开机显示菜单、不倒计时。/init 成功后重启，失败时留在主菜单、
+ * 显示 stdout 这一行 */
+int fb_sub_loader_menu(const char *efivars)
+{
+    char err[400];
+    if (fb_efivar_set_str(efivars, "LoaderConfigTimeoutOneShot", "menu-force", err, sizeof(err))) {
+        fb_log("--loader-menu: %s", err);
+        printf("Cannot set the boot manager variable: %s\n", err);
+        return FB_EXIT_FAILED;
+    }
+    printf("Boot manager menu requested for the next boot (LoaderConfigTimeoutOneShot=menu-force)\n");
     return 0;
 }

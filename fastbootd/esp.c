@@ -1,28 +1,29 @@
-/* gk3-fastbootd：ESP（刷 boot_x 之后的同步、set_active 的 default 镜像）。
+/* gk3-fastbootd：ESP（刷 boot_x 之后同步直连条目的副本）。
  *
  * 规则逐条照现有实现，改一边要改另一边：
- *   · 找 ESP：只在目标盘上找（不碰别的盘）。cmdline 有 gk3.esp=<PARTUUID>（gk3boot 自己是从哪个 ESP 起的）
- *     就只认它；否则候选 = 目标盘上类型为 EFI System 或开头是 FAT 引导扇区的分区，只读挂上看有没有
- *     loader/entries/ 下的 *-android-*.conf（下同）—— 与 boot_control/EspSlot.cpp:LooksLikeOurEsp、
- *     gaokun3-ota-postinstall.sh:find_esp 的"按内容认 ESP"同一判据。恰好一个才用，多个就拒绝（有歧义不猜）。
+ *   · 找 ESP（规格 8.11）：只在目标盘上找（不碰别的盘）。cmdline 有 gk3.esp=<PARTUUID>（第二级总会给：它自己是从
+ *     哪个 ESP 起的）就只认它，能挂成 vfat 即可，不看内容；否则候选 = 目标盘上类型为 EFI System 或开头是 FAT 引导
+ *     扇区的分区，只读挂上看有没有第一级 EFI/gk3boot/gk3boot.efi，恰好一个才用，多个就拒绝（有歧义不猜）。
+ *     不再依赖 loader/entries（新布局只有一个条目 gk3-android.conf，直连条目在迁移完成后删除）。
+ *     --esp-dir（主机测试）不检查内容。
  *   · 挂载点私有（rundir/esp），不叫 /mnt/esp。
- *   · 选目录：loader/entries 里【直连条目】<32 位小写十六进制>-android-<x>.conf 必须恰好一个，它的 linux 行必须是
- *     /<mid>/android/slot_<x>/Image，内核就写进 /<mid>/android/slot_<x>/ —— 与 gaokun3-ota-postinstall.sh 的
- *     is_direct_entry / KPATH 两段、安装器选 machine-id 目录的规则（installer/backend/src/linux/apply.c 的 esp_pick_mid）、gk3boot.c 的 direct_cb 同一规则。
+ *   · 同步只在该槽的直连条目存在时做（迁移尚未完成的旧布局，规格 P17）：loader/entries 里【直连条目】
+ *     <32 位小写十六进制>-android-<x>.conf 没有 ⇒ 不同步（返回 1，调用方 INFO、不算失败）；多于一个 ⇒ 拒绝；它的
+ *     linux 行必须是 /<mid>/android/slot_<x>/Image，内核就写进 /<mid>/android/slot_<x>/ —— 与
+ *     gaokun3-ota-postinstall.sh 的 is_direct_entry / KPATH 两段、安装器选 machine-id 目录的规则
+ *     （installer/backend/src/linux/apply.c 的 esp_pick_mid）同一规则。这是执行端唯一还读 loader/entries 的地方。
  *   · 写文件：.<名字>.new → fsync → 丢缓存读回逐字节比对 → rename → fsync 目录；写前按"新文件合计 − 将被覆盖的旧文件"
  *     核对空闲空间。
  *   · 条目options = boot.img的cmdline（头cmdline + extra直接相接）+ " androidboot.slot_suffix=_<x>"（已带则不加）
  *     [+ " androidboot.force_normal_boot=1"（ramdisk里有first_stage_ramdisk/，即recovery放在boot里；已带则不加）]，
  *     与 postinstall 的 cmdline 同步一节逐字节相同；没有 options 行就不改（同 postinstall 的 grep 守卫）。
- *   · loader.conf 的 default：第一行 default 换成 "default *-android-<x>.conf"，其余 default 行删掉，没有就追加
- *     —— EspSlot.cpp:SetEspDefaultSlot。
+ *   · 不读、不改 loader.conf（默认项归外层与 Android 里的设置管）。
  */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <fnmatch.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,23 +50,14 @@ static void seterr(char *err, size_t n, const char *fmt, ...)
     va_end(ap);
 }
 
-static bool has_android_entry(const char *root)
+/* 没给 gk3.esp 时认 ESP 的判据：有第一级 EFI/gk3boot/gk3boot.efi（规格 8.11；vfat 不分大小写） */
+#define STAGE1_PATH "EFI/gk3boot/gk3boot.efi"
+__attribute__((unused)) static bool has_stage1(const char *root)
 {
     char p[512];
-    DIR *d;
-    struct dirent *e;
-    bool found = false;
-    snprintf(p, sizeof(p), "%s/loader/entries", root);
-    d = opendir(p);
-    if (!d)
-        return false;
-    while ((e = readdir(d)))
-        if (!fnmatch("*-android-*.conf", e->d_name, 0)) {
-            found = true;
-            break;
-        }
-    closedir(d);
-    return found;
+    struct stat st;
+    snprintf(p, sizeof(p), "%s/" STAGE1_PATH, root);
+    return !stat(p, &st) && S_ISREG(st.st_mode);
 }
 
 __attribute__((unused)) static bool looks_fat(fb_disk *d, uint32_t idx)
@@ -93,17 +85,15 @@ int fb_esp_open(fb_esp *e, fb_disk *d, const fb_esp_opts *o, char *err, size_t e
 {
     memset(e, 0, sizeof(*e));
     if (o->esp_dir_override) {
+        /* 主机测试：不检查内容（规格 8.11） */
         snprintf(e->root, sizeof(e->root), "%s", o->esp_dir_override);
-        if (!has_android_entry(e->root)) {
-            seterr(err, err_len, "--esp-dir %s has no loader/entries/*-android-*.conf", e->root);
-            return -1;
-        }
         return 0;
     }
 #ifdef __linux__
     {
         char mnt[300], node[300], cand_dev[300] = "", cand_uuid[37] = "";
         int ncand = 0;
+        bool by_uuid = o->want_esp_uuid && o->want_esp_uuid[0];
         if (!d->ok) {
             seterr(err, err_len, "%s", d->err);
             return -1;
@@ -112,7 +102,7 @@ int fb_esp_open(fb_esp *e, fb_disk *d, const fb_esp_opts *o, char *err, size_t e
         mkdir(o->rundir, 0700);
         for (uint32_t i = 0; i < d->n_all; i++) {
             bool want;
-            if (o->want_esp_uuid && o->want_esp_uuid[0])
+            if (by_uuid)
                 want = !strcasecmp(d->all[i].partuuid, o->want_esp_uuid);
             else
                 want = !memcmp(d->all[i].type, ESP_TYPE, 16) || looks_fat(d, d->all[i].index);
@@ -133,7 +123,8 @@ int fb_esp_open(fb_esp *e, fb_disk *d, const fb_esp_opts *o, char *err, size_t e
                 fb_log("esp: partition %u (%s) does not mount as vfat: %s", d->all[i].index, d->all[i].name, strerror(errno));
                 continue;
             }
-            if (has_android_entry(mnt)) {
+            /* gk3.esp 给了：PARTUUID 对上、能挂成 vfat 就是它，不看内容 */
+            if (by_uuid || has_stage1(mnt)) {
                 ncand++;
                 snprintf(cand_dev, sizeof(cand_dev), "%s", node);
                 snprintf(cand_uuid, sizeof(cand_uuid), "%s", d->all[i].partuuid);
@@ -141,12 +132,20 @@ int fb_esp_open(fb_esp *e, fb_disk *d, const fb_esp_opts *o, char *err, size_t e
             umount(mnt);
         }
         if (ncand == 0) {
-            seterr(err, err_len, "no ESP with loader/entries/*-android-*.conf on the target disk%s",
-                   o->want_esp_uuid ? " (gk3.esp given)" : "");
+            if (by_uuid)
+                seterr(err, err_len, "the ESP named by gk3.esp (%s) is not a vfat partition on the target disk",
+                       o->want_esp_uuid);
+            else
+                seterr(err, err_len, "no ESP with " STAGE1_PATH " on the target disk");
             return -1;
         }
         if (ncand > 1) {
-            seterr(err, err_len, "%d ESPs on the target disk carry Android entries — ambiguous, not writing", ncand);
+            if (by_uuid)
+                seterr(err, err_len, "%d partitions on the target disk carry the PARTUUID %s (gk3.esp) - ambiguous, "
+                       "not writing", ncand, o->want_esp_uuid);
+            else
+                seterr(err, err_len, "%d ESPs on the target disk carry " STAGE1_PATH " - ambiguous, not writing",
+                       ncand);
             return -1;
         }
         if (try_mount(cand_dev, mnt, false)) {
@@ -307,7 +306,8 @@ static bool is_direct_entry(const char *fn, unsigned slot)
     return true;
 }
 
-/* 找该槽的直连条目与目录：ent = 条目全路径，slotdir = /<mid>/android/slot_<x> 的全路径 */
+/* 找该槽的直连条目与目录：ent = 条目全路径，slotdir = /<mid>/android/slot_<x> 的全路径。
+ * 返回 0 = 找到；1 = 没有这一槽的直连条目（新布局，或 loader/entries 不在）；-1 = 有但用不了（err 写原因） */
 static int pick_slot_dir(fb_esp *e, unsigned slot, bool create, char *ent, size_t ent_len, char *slotdir, size_t sd_len,
                          char *err, size_t err_len)
 {
@@ -322,7 +322,9 @@ static int pick_slot_dir(fb_esp *e, unsigned slot, bool create, char *ent, size_
     snprintf(p, sizeof(p), "%s/loader/entries", e->root);
     d = opendir(p);
     if (!d) {
-        seterr(err, err_len, "no loader/entries on the ESP");
+        if (errno == ENOENT)
+            return 1;
+        seterr(err, err_len, "open loader/entries on the ESP: %s", strerror(errno));
         return -1;
     }
     while ((de = readdir(d))) {
@@ -335,6 +337,8 @@ static int pick_slot_dir(fb_esp *e, unsigned slot, bool create, char *ent, size_
         snprintf(ent, ent_len, "%s", p);
     }
     closedir(d);
+    if (n == 0)
+        return 1;
     if (n != 1) {
         seterr(err, err_len, "ESP has %d direct entries <machine-id>-android-%c.conf (need exactly one to know where the kernel goes)",
                n, 'a' + slot);
@@ -452,8 +456,9 @@ int fb_esp_sync_slot(fb_esp *e, unsigned slot, const uint8_t *img, size_t img_le
     long cl;
     static const char *const names[] = {"Image", "ramdisk.img", "gaokun3.dtb", "cmdline.txt"};
 
-    if (pick_slot_dir(e, slot, true, ent, sizeof(ent), dir, sizeof(dir), err, err_len))
-        return -1;
+    int pr = pick_slot_dir(e, slot, true, ent, sizeof(ent), dir, sizeof(dir), err, err_len);
+    if (pr)
+        return pr;
     if (b->kernel_off + b->kernel_size > img_len || b->ramdisk_off + b->ramdisk_size > img_len ||
         b->dtb_off + b->dtb_size > img_len) {
         seterr(err, err_len, "boot image segments out of range");
@@ -522,106 +527,5 @@ int fb_esp_sync_slot(fb_esp *e, unsigned slot, const uint8_t *img, size_t img_le
     snprintf(msg, sizeof(msg), "ESP: slot_%c updated (Image %u, ramdisk %u, dtb %u bytes, read back OK)", 'a' + slot,
              b->kernel_size, b->ramdisk_size, b->dtb_size);
     info(ctx, msg);
-    return 0;
-}
-
-int fb_esp_set_default(fb_esp *e, unsigned slot, char *err, size_t err_len)
-{
-    char path[600], dir[600], want[64];
-    size_t len, cap, o = 0;
-    char *buf, *out, *p;
-    bool replaced = false;
-    int rc;
-    snprintf(dir, sizeof(dir), "%s/loader", e->root);
-    snprintf(path, sizeof(path), "%s/loader.conf", dir);
-    buf = slurp(path, &len);
-    if (!buf) {
-        seterr(err, err_len, "read loader/loader.conf: %s", strerror(errno));
-        return -1;
-    }
-    snprintf(want, sizeof(want), "default *-android-%c.conf", 'a' + slot);
-    cap = len + sizeof(want) + 4;
-    out = malloc(cap);
-    if (!out) {
-        free(buf);
-        return -1;
-    }
-    /* 逐字照 android::base::Split(contents, "\n") → 替换 / 丢弃 default 行 → 没有就 push_back → Join("\n") */
-    {
-        bool first = true;
-        for (p = buf;;) {
-            char *nl = strchr(p, '\n');
-            size_t ll = nl ? (size_t)(nl - p) : strlen(p);
-            const char *t = p;
-            bool is_def;
-            while (t < p + ll && isspace((unsigned char)*t))
-                t++;
-            is_def = (size_t)(p + ll - t) >= 7 && !strncmp(t, "default", 7);
-            if (!is_def || !replaced) {
-                if (!first)
-                    out[o++] = '\n';
-                first = false;
-                if (is_def) {
-                    o += (size_t)snprintf(out + o, cap - o, "%s", want);
-                    replaced = true;
-                } else {
-                    memcpy(out + o, p, ll);
-                    o += ll;
-                }
-            }
-            if (!nl)
-                break;
-            p = nl + 1;
-        }
-        if (!replaced) {
-            if (!first)
-                out[o++] = '\n';
-            o += (size_t)snprintf(out + o, cap - o, "%s", want);
-        }
-    }
-    free(buf);
-    rc = put_file(dir, "loader.conf", out, o, err, err_len);
-    free(out);
-    return rc;
-}
-
-int fb_esp_get_default(fb_esp *e, char *out, size_t out_len)
-{
-    char path[600];
-    size_t len;
-    char *buf, *line;
-    snprintf(path, sizeof(path), "%s/loader/loader.conf", e->root);
-    buf = slurp(path, &len);
-    out[0] = 0;
-    if (!buf)
-        return -1;
-    for (line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
-        char *t = line;
-        while (isspace((unsigned char)*t))
-            t++;
-        if (strncmp(t, "default", 7) || !isspace((unsigned char)t[7]))
-            continue;
-        t += 7;
-        while (isspace((unsigned char)*t))
-            t++;
-        snprintf(out, out_len, "%s", t);
-        out[strcspn(out, "\r")] = 0;
-        break;
-    }
-    free(buf);
-    return out[0] ? 0 : -1;
-}
-
-int fb_esp_slot_present(fb_esp *e, unsigned slot, char *err, size_t err_len)
-{
-    char ent[600], dir[600];
-    static const char *const need[] = {"Image", "gaokun3.dtb", "ramdisk.img"};
-    if (pick_slot_dir(e, slot, false, ent, sizeof(ent), dir, sizeof(dir), err, err_len))
-        return -1;
-    for (unsigned i = 0; i < 3; i++)
-        if (fsize(dir, need[i]) == 0) {
-            seterr(err, err_len, "ESP %s/%s is missing or empty", dir + strlen(e->root), need[i]);
-            return -1;
-        }
     return 0;
 }

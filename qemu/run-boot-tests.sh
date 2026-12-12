@@ -66,6 +66,9 @@
 #   exec-bootloop    已确认的 _a 连续 5 次没开机完成 → 执行端 why=bootloop → fastboot reboot → Android（ok_streak 清零）
 #   exec-tools       测试条目（gk3.action=fastboot gk3.dispatch=0，经 OneShot）→ 执行端（专用条目，不预置 OneShot）；分派关 ⇒
 #                    reboot bootloader 原地重起（11）；之后 reboot → gk3-android.conf → 第一级 → 第二级 → Android
+#   exec-other-systems  测试条目（gk3.action=menu，经 OneShot）→ 执行端挂上 efivarfs、主菜单列出 Other systems（外层有
+#                    CONFIG_TIMEOUT_ONE_SHOT）→ 测试钩子按 up up ok 选它 → gk3-fastbootd --loader-menu 写
+#                    LoaderConfigTimeoutOneShot=menu-force → 重启 → systemd-boot 停在菜单上、不倒计时（规格 8.11）
 #
 # 启动菜单（efi/boot/menu.c，规格 8.3–8.6；QEMU 里没有 PMIC 按不了键，用 gk3.menupick 当作选了某一项，它只用在本次运行
 # 第一次要显示的菜单上）：
@@ -130,7 +133,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           s1-trial-missing s1-trial-nowrite s1-norecord-pointer s1-norecord-scan s1-record-newer s1-none
           legacy-migrate legacy-trial-reset legacy-trial-reset-scan)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
-        SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools)
+        SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
     [ -n "${BOOTIMG:-}" ] && [ -f "$BOOTIMG" ] && SCEN=(real "${SCEN[@]}")
 fi
 RESULTS=()
@@ -181,6 +184,8 @@ done
 
 if [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ]; then
     $FX exec-initrd --img "$FBI_IMG" --modules "$FBI_MODULES" --out "$P/exec.initrd" || exit 1
+    # exec-other-systems：主菜单第 0 项起，up 绕到最后一项 Power off，再 up 是 Other systems，ok 选它
+    $FX exec-initrd --img "$FBI_IMG" --modules "$FBI_MODULES" --out "$P/exec-keys.initrd" --keys "up up ok" || exit 1
 fi
 # legacy-*：v0.3.0 发布版的 gk3boot.efi（版本与 sha256 同 qemu/fetch-legacy-efi.sh）
 LEGACY=build/cache/legacy/gk3boot.efi
@@ -661,6 +666,50 @@ EOF
             # 执行端那次不计 boot_streak；回 Android 那次（gk3-android.conf，分派缺省开）做首跑迁移
             python3 qemu/check_misc.py "$d/misc-before.bin" "$d/misc-after.bin" --rec-streak 1 --rec-flags 1 \
                 --rec-events 1 --rec-event migrated:-:1 --s2 last=1 || r=1
+            [ $r = 0 ]; } ;;
+    exec-other-systems)
+        say "exec-other-systems（规格 8.11）：执行端主菜单 Other systems → LoaderConfigTimeoutOneShot=menu-force → 重启 → systemd-boot 停在菜单上"
+        need_exec && s1fresh "$d" "gk3.action=menu gk3.dispatch=0" --s1-oneshot \
+            --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --fastboot-img "$P/exec-keys.initrd" && {
+            r=0
+            $FX vars "$d/vars.fd" "$d/vars.fd.new" --oneshot gk3-s1test.conf >/dev/null && mv "$d/vars.fd.new" "$d/vars.fd" || r=1
+            $FX misc-get "$d/disk.img" "$d/manifest.json" "$d/misc-before.bin" || r=1
+            # 复位后 systemd-boot 的菜单不倒计时，不会自己结束：看到菜单后再等 20 秒
+            python3 qemu/qemu_run.py --code "$CODE" --disk "$d/disk.img" --vars "$d/vars.fd" --log "$d/serial.log" \
+                --timeout 900 --machine-opts acpi=off --stop-on "Reboot Into Firmware Interface" --stop-delay 20 || r=1
+            python3 - "$d/serial.log" "$d/serial.txt" <<'EOF'
+import re, sys
+b = open(sys.argv[1], "rb").read()
+b = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\[[0-9;]*\]|\x1b[()][A-Za-z0-9]|\x1b[=>]", b"", b).replace(b"\r", b"")
+open(sys.argv[2], "wb").write(b)
+EOF
+            $FX misc-get "$d/disk.img" "$d/manifest.json" "$d/misc-after.bin" || r=1
+            : > "$d/gk3boot.txt"
+            $FX esp-get "$d/disk.img" "$d/manifest.json" "EFI/gk3boot/log/boot-0.txt" "$d/gk3boot.txt" || r=1
+            t "第二级：gk3.action=menu → 执行端 why=menu；专用条目不预置 OneShot" sh -c "
+                grep -q 'note: executor: why=menu (gk3.action) slot=_a' '$d/gk3boot.txt' &&
+                grep -q '^oneshot: LoaderEntryOneShot not written before the executor: dedicated entry (gk3.action)\$' '$d/gk3boot.txt'" || r=1
+            t "执行端：efivarfs 挂上了，外层有 CONFIG_TIMEOUT_ONE_SHOT ⇒ 列出 Other systems" sh -c "
+                grep -q '\[gk3-fbi\] efivarfs: mounted' '$d/serial.txt' &&
+                grep -q '\[gk3-fbi\] bli: features=0x[0-9a-f]* selected=gk3-s1test.conf -> Other systems listed' '$d/serial.txt'" || r=1
+            t "选 Other systems → gk3-fastbootd --loader-menu 写好变量（退出码 0）→ 重启" sh -c "
+                grep -q '\[gk3-fbi\] menu: page=main action=other' '$d/serial.txt' &&
+                grep -q '\[gk3-fbi\] fastbootd: --loader-menu -> rc=0 Boot manager menu requested' '$d/serial.txt' &&
+                grep -q '\[gk3-fbi\] reboot: user chose Other systems' '$d/serial.txt'" || r=1
+            t "复位后 systemd-boot 画了菜单、没有倒计时（变量 menu-force）" python3 - "$d/serial.txt" <<'EOF'
+import sys
+s = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+parts = s.split("BdsDxe: loading Boot0001")
+assert len(parts) == 3, "固件加载外层 %d 次（期望 2 次）" % (len(parts) - 1)
+after = parts[2].split("# STOPPED")[0]
+assert "Reboot Into Firmware Interface" in after, "菜单没画出来"
+assert "Boot in" not in after, "还在倒计时"
+EOF
+            [ $? = 0 ] || r=1
+            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            # 执行端只读了 misc：BCB、BCAB、GK3 记录都不动（gk3.action 的那一次也不计 boot_streak）
+            python3 qemu/check_misc.py "$d/misc-before.bin" "$d/misc-after.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     exec-missing)
         say "exec-missing（S7c）：BCB=bootonce-bootloader（已迁移）但 ESP 上没有 fastboot.img → 照常启动 Android，BCB 不消费"

@@ -2,9 +2,11 @@
 """gk3-fastbootd 离线测试的夹具（S7a）。在 fbd-gk3-fastbootd-test 容器里跑（mkfs.vfat / mtools），
 macOS 上不带 ESP 镜像也能跑（只出 ESP 目录树，给 --esp-dir 用）。
 
-  fbd_fixture.py mkdisk  --layout factory|dual|dup|missing --out DISK --stage DIR [--seed N]
-        造整盘镜像：主 GPT + 备份 GPT（自己写，好造重名 / 缺失的坏盘），misc 用实机向量，ESP 是 FAT32
-        （mkfs.vfat + mtools，内容照安装器：loader.conf + <mid>-android-{a,b}.conf 直连条目 + <mid>/android/slot_x/）。
+  fbd_fixture.py mkdisk  --layout factory|dual|dup|missing --out DISK --stage DIR [--seed N] [--esp migrating|s1|bare]
+        造整盘镜像：主 GPT + 备份 GPT（自己写，好造重名 / 缺失的坏盘），misc 用实机向量，ESP 是 FAT32（mkfs.vfat + mtools）。
+        ESP 的内容（--esp）：migrating（缺省）= 迁移完成、旧条目还没清理的盘：第一级 EFI/gk3boot/gk3boot.efi、
+        gk3-android.conf，旧安装器的 loader.conf + <mid>-android-{a,b}.conf 直连条目 + <mid>/android/slot_x/ 都还在；
+        s1 = 新布局：第一级 + 版本目录 + gk3-android.conf，没有直连条目；bare = 只有 Windows 的文件（认 ESP 只能靠 gk3.esp）。
         其余分区填可辨认的图案（每个 4 KiB 块开头写 "<分区名>:<块号>"），好查"白名单外一个字节都没动"。
         DIR/manifest.json 记下各分区的号、起止 LBA、PARTUUID。
   fbd_fixture.py mkboot  --tag T --out F [--rab]    header v2 boot.img（借qemu/fixture.py的mkbootimg，id按mkbootimg算；
@@ -41,7 +43,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 GK3 = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(GK3, "qemu"))
-from fixture import cpio_newc, mkbootimg  # noqa: E402  header v2 / newc的那一份实现（gk3boot QEMU夹具共用）
+from fixture import GK3_ANDROID_CONF, cpio_newc, mkbootimg  # noqa: E402  header v2 / newc / 单一条目（与gk3boot的QEMU测试共用）
 
 MISC_VEC = os.path.join(GK3, "test", "vectors", "misc-20261005-1791053208.bin")
 MID = "8a29534fa802480d9fbb71aa18c01d7b"
@@ -98,9 +100,22 @@ def boot_cmdline(tag):
     return ("console=tty0 androidboot.hardware=gaokun3 fbcon=rotate:1 gk3fixture=%s" % tag).encode()
 
 
-def esp_files(stage, bootimgs):
-    """返回 {ESP 内路径: 内容}。bootimgs = {'a': boot.img 字节, 'b': …} —— slot_x 里放这份镜像解出来的旧内核。"""
+def esp_files(stage, bootimgs, kind="migrating"):
+    """返回 {ESP 内路径: 内容}。bootimgs = {'a': boot.img 字节, 'b': …} —— slot_x 里放这份镜像解出来的旧内核。
+    kind 见 mkdisk --esp。"""
     f = {}
+    f["EFI/BOOT/BOOTAA64.EFI"] = b"MZ fake systemd-boot\n"
+    f["EFI/Microsoft/Boot/bootmgfw.efi"] = b"MZ fake windows boot manager\n"
+    if kind == "bare":
+        del f["EFI/BOOT/BOOTAA64.EFI"]
+        return f
+    f["EFI/gk3boot/gk3boot.efi"] = b"MZ fake gk3boot first stage\n"
+    f["loader/entries/gk3-android.conf"] = GK3_ANDROID_CONF
+    if kind == "s1":
+        f["EFI/gk3boot/0.4.0/gk3boot.efi"] = b"MZ fake gk3boot second stage\n"
+        f["EFI/gk3boot/current"] = b"0.4.0\n"
+        f["loader/loader.conf"] = b"timeout 0\nconsole-mode keep\neditor no\n"
+        return f
     f["loader/loader.conf"] = b"timeout 15\nconsole-mode keep\neditor no\ndefault *-android-a.conf\n"
     for s in "ab":
         f["loader/entries/%s-android-%s.conf" % (MID, s)] = (
@@ -110,8 +125,6 @@ def esp_files(stage, bootimgs):
             % (s, s, s, MID, s, MID, s, MID, s, boot_cmdline("old-" + s).decode(), s)).encode()
         for name, data in extract(bootimgs[s]).items():
             f["%s/android/slot_%s/%s" % (MID, s, name)] = data
-    f["EFI/BOOT/BOOTAA64.EFI"] = b"MZ fake systemd-boot\n"
-    f["EFI/Microsoft/Boot/bootmgfw.efi"] = b"MZ fake windows boot manager\n"
     return f
 
 
@@ -183,7 +196,7 @@ def cmd_mkdisk(a):
         boots[s] = mkbootimg(b"MZ\0\0zimg" + hashlib.sha256(b"old" + s.encode()).digest() * 3000,
                              b"\x1f\x8b" + bytes(rnd.getrandbits(8) for _ in range(40000)),
                              bytes.fromhex("d00dfeed") + b"\0" * 2000, boot_cmdline("old-" + s), b"old")[0]
-    files = esp_files(a.stage, boots)
+    files = esp_files(a.stage, boots, a.esp)
     stage_esp = os.path.join(a.stage, "esp")
     for p, d in files.items():
         q = os.path.join(stage_esp, p)
@@ -226,7 +239,7 @@ def cmd_mkdisk(a):
     disk.write(ents)
     disk.write(gpt_header(last_lba, 1, 34, last_lba - 33, last_lba - 32, dguid, ecrc))
     disk.close()
-    man = dict(layout=a.layout, sectors=total, mid=MID,
+    man = dict(layout=a.layout, esp_kind=a.esp, sectors=total, mid=MID,
                parts=[dict(index=p["index"], name=p["name"], first=p["first"], last=p["last"],
                            partuuid=str(uuid.UUID(bytes_le=p["guid"])), esp=p["type"] == T_ESP) for p in parts])
     json.dump(man, open(os.path.join(a.stage, "manifest.json"), "w"), indent=1)
@@ -584,6 +597,7 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--stage", required=True)
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--esp", choices=["migrating", "s1", "bare"], default="migrating")
     p = sp.add_parser("mkboot")
     p.add_argument("--tag", required=True)
     p.add_argument("--out", required=True)

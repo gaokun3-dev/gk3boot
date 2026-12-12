@@ -10,6 +10,10 @@
  *   gk3-fbi font <PSF2> <tty>    给这个 VT 装控制台字体（Terminus 32x16）与它的 Unicode 映射。
  *   gk3-fbi status <PARTUUID>    英文状态（给 tty1 的界面直接打印）：目标盘、六个名字是否唯一、
  *                                BCB、两个槽、VAB 合并状态、GK3 记录。
+ *   gk3-fbi bli [<目录>]         外层的 Boot Loader Interface 变量（规格 8.11，只读）：打印一行
+ *                                "features=0x<十六进制> selected=<条目 ID>"（LoaderFeatures、LoaderEntrySelected；
+ *                                没有的变量打 0 / 空）。efivarfs 没挂上（缺省目录 /sys/firmware/efi/efivars 不是
+ *                                efivarfs）或目录打不开 → 退出码 1。给目录时（主机测试）不查文件系统类型。
  *
  * 输出一律英文 ASCII：Linux VT 的字体画不了 CJK。
  * 只读：清 BCB、擦数据、写槽都是 gk3-fastbootd 的事（接口见 README.md §13）。
@@ -28,6 +32,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -581,6 +586,78 @@ static int cmd_font(const char *psf, const char *tty)
     return 0;
 }
 
+/* ------------------------------------------------------------------ BLI 变量 */
+
+#define LOADER_GUID "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+#define EFIVARFS_MAGIC_ 0xde5e81e4u
+
+/* <dir>/<name>-<LOADER GUID> 的数据部分（去掉 4 字节属性）读进 buf；返回数据长度，没有这个变量 / 读不出返回 -1 */
+static long bli_read(const char *dir, const char *name, uint8_t *buf, size_t cap)
+{
+    char p[512];
+    uint8_t raw[4 + 512];
+    size_t got = 0;
+    int fd;
+    snprintf(p, sizeof(p), "%s/%s-" LOADER_GUID, dir, name);
+    fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    for (;;) {
+        ssize_t r = read(fd, raw + got, sizeof(raw) - got);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+        if (got == sizeof(raw))
+            break;
+    }
+    close(fd);
+    if (got < 4 || got - 4 > cap)
+        return -1;
+    memcpy(buf, raw + 4, got - 4);
+    return (long)(got - 4);
+}
+
+static int cmd_bli(const char *dir)
+{
+    const char *d = dir ? dir : "/sys/firmware/efi/efivars";
+    uint8_t b[512];
+    char sel[256];
+    unsigned long long feat = 0;
+    long n;
+    size_t o = 0;
+    DIR *dd;
+    if (!dir) {
+        struct statfs sf;
+        if (statfs(d, &sf) || (uint32_t)sf.f_type != EFIVARFS_MAGIC_) {
+            fprintf(stderr, "bli: %s is not a mounted efivarfs\n", d);
+            return 1;
+        }
+    }
+    dd = opendir(d);
+    if (!dd) {
+        fprintf(stderr, "bli: open %s: %s\n", d, strerror(errno));
+        return 1;
+    }
+    closedir(dd);
+    n = bli_read(d, "LoaderFeatures", b, sizeof(b));
+    if (n == 8)
+        for (int i = 7; i >= 0; i--)
+            feat = feat << 8 | b[i];
+    /* LoaderEntrySelected：UTF-16LE，以 00 00 结尾；ASCII 以外的字符记成 '?'，空白也记成 '?'（输出是一行空格分隔的键值） */
+    n = bli_read(d, "LoaderEntrySelected", b, sizeof(b));
+    for (long i = 0; n > 0 && i + 1 < n && o + 1 < sizeof(sel); i += 2) {
+        unsigned ch = b[i] | (unsigned)b[i + 1] << 8;
+        if (!ch)
+            break;
+        sel[o++] = ch > 0x20 && ch < 0x7f ? (char)ch : '?';
+    }
+    sel[o] = 0;
+    printf("features=0x%llx selected=%s\n", feat, sel);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 4 && !strcmp(argv[1], "font"))
@@ -591,6 +668,8 @@ int main(int argc, char **argv)
         return cmd_find(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "status"))
         return cmd_status(argv[2]);
-    fprintf(stderr, "usage: gk3-fbi keyd | find <PARTUUID> | status <PARTUUID> | font <psf2> <tty>\n");
+    if (argc >= 2 && !strcmp(argv[1], "bli"))
+        return cmd_bli(argc >= 3 ? argv[2] : NULL);
+    fprintf(stderr, "usage: gk3-fbi keyd | find <PARTUUID> | status <PARTUUID> | font <psf2> <tty> | bli [<dir>]\n");
     return 2;
 }

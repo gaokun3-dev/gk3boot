@@ -4,7 +4,8 @@
 #
 # 被测的是发布形态的静态二进制（make fastbootd-static），主机端是 Debian 包里的真 fastboot（android-platform-tools 34）；
 # 主机端做不出来的畸形输入（坏 sparse、logical 名字、reboot-fastboot 原始命令）用 fbd_fixture.py client 直接发协议包。
-# 盘：loop 设备（losetup -P）挂着 fbd_fixture.py 造的整盘镜像 —— 出厂布局、双系统布局、重名坏盘、缺分区坏盘、两块好盘、克隆盘。
+# 盘：loop 设备（losetup -P）挂着 fbd_fixture.py 造的整盘镜像 —— 出厂布局、双系统布局、重名坏盘、缺分区坏盘、两块好盘、克隆盘；
+# ESP 缺省是"迁移完成、直连条目还没清理"的样子，另有新布局（s1：只有 gk3-android.conf）与只有 Windows 文件的 ESP（bare）。
 # 每组结束都对整盘做分区级 sha256（含 GPT 区和分区间空隙），断言白名单之外一个字节都没变。
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -125,6 +126,8 @@ $FX mkdisk --layout factory --out "$W/b1.img" --stage "$W/b1" --seed 21 >/dev/nu
 $FX mkdisk --layout factory --out "$W/b2.img" --stage "$W/b2" --seed 22 >/dev/null
 $FX mkdisk --layout factory --out "$W/c1.img" --stage "$W/c1" --seed 31 >/dev/null
 $FX mkdisk --layout factory --out "$W/c2.img" --stage "$W/c2" --seed 31 >/dev/null   # 克隆：PARTUUID 全同
+$FX mkdisk --layout factory --out "$W/n.img" --stage "$W/n" --seed 41 --esp s1 >/dev/null     # 新布局：没有直连条目
+$FX mkdisk --layout factory --out "$W/e.img" --stage "$W/e" --seed 42 --esp bare >/dev/null   # ESP 上没有第一级
 $FX mkboot --tag new-a --rab --out "$W/boot-new-a.img"
 $FX mkboot --tag new-b --out "$W/boot-new-b.img"
 $FX mksuper --out "$W/super-a.raw" --size $((40 << 20)) --slots a
@@ -140,7 +143,8 @@ head -c $((5 << 20)) /dev/urandom > "$W/raw-5m.img"
 head -c $((1 << 20)) /dev/urandom > "$W/junk-boot.img"
 attach "$W/a.img" LA; attach "$W/d.img" LD; attach "$W/x.img" LX; attach "$W/m.img" LM
 attach "$W/b1.img" LB1; attach "$W/b2.img" LB2; attach "$W/c1.img" LC1; attach "$W/c2.img" LC2
-echo "  loop：factory=$LA dual=$LD dup=$LX missing=$LM 两块好盘=$LB1,$LB2 克隆=$LC1,$LC2"
+attach "$W/n.img" LN; attach "$W/e.img" LE
+echo "  loop：factory=$LA dual=$LD dup=$LX missing=$LM 两块好盘=$LB1,$LB2 克隆=$LC1,$LC2 新布局=$LN 无第一级=$LE"
 MA=$W/a/manifest.json
 MISC_A=$(part_uuid "$MA" misc)
 # gk3.dispatch=1：入口开着 BCB 分派（S7c）⇒ 重启类命令写 BCB + 冷重启；CL_OFF（不带它）测"原地"
@@ -171,12 +175,14 @@ for kv in version:0.4 version-bootloader:gk3boot-test product:gaokun3 serialno:g
           slot-successful:a:yes slot-successful:b:no slot-unbootable:a:no slot-unbootable:b:yes slot-retry-count:a:1 \
           slot-retry-count:b:0 partition-size:super:0x3000000 partition-size:boot_a:0x800000 partition-type:userdata:raw \
           partition-type:metadata:raw is-logical:super:no super-partition-name:super snapshot-update-status:none \
-          gk3-why:bootloader gk3-disk-ok:yes "gk3-esp-default:*-android-a.conf"; do
+          gk3-why:bootloader gk3-disk-ok:yes; do
     check "getvar all 含 $kv" out_has "(bootloader) $kv"
 done
+check "getvar all 里没有 gk3-esp-default（不再读 loader.conf，规格 8.11）" sh -c "! grep -q 'gk3-esp-default' '$W/out'"
 check "getvar all 的 gk3-disk 是 $LA" grep -qE "^\(bootloader\) gk3-disk:.*/$(basename "$LA")\$" "$W/out"
 check "getvar all 里没有 esp / misc / ubunturescue" sh -c "! grep -qE ':(esp|misc|ubunturescue)[:]' '$W/out'"
 fb getvar nosuchvar; check "未知变量 → FAIL Unknown variable" out_has "Unknown variable"
+fb getvar gk3-esp-default; check "getvar gk3-esp-default 已移除 → FAIL Unknown variable" out_has "Unknown variable"
 fb getvar partition-size:esp; check "partition-size:esp → FAIL（协议里不存在）" out_has "Could not find partition"
 fb getvar partition-size:misc; check "partition-size:misc → FAIL" out_has "Could not find partition"
 check "getvar current-slot = a" test "$(getv current-slot)" = a
@@ -311,13 +317,17 @@ want="options    $(tr -d '\n' < "$W/ex-b/cmdline.txt") androidboot.slot_suffix=_
 check "旧结构的boot_b：直连条目options不加force_normal_boot" grep -qxF "$want" "$W/ent-b"
 $FX misc-dump "$W/a.img" "$MA" > "$W/md1"; BC1=$(sed -n 's/^bcab=//p' "$W/md1")
 check "flash super 不碰 BCAB（active 仍是 a，已被服务）" test "$BC0" = "$BC1"
+esp_get "$W/a.img" "$MA" esp loader/loader.conf "$W/lc0"
+sums "$W/a.img" "$MA" "$W/sa0.json"
 fb set_active b
 check "set_active b OKAY" out_has "Finished"
 $FX misc-dump "$W/a.img" "$MA" > "$W/md2"; BC2=$(sed -n 's/^bcab=//p' "$W/md2")
 EXP=$($FX bcab-set-active "$BC1" 1 0)
 check "BCAB 字节 = libboot_control SetActiveBootSlot(1, current=0) 的独立 Python 实现（$EXP）" test "$BC2" = "$EXP"
 esp_get "$W/a.img" "$MA" esp loader/loader.conf "$W/lc"
-check "loader.conf default → *-android-b.conf，其余行不动" sh -c "grep -qx 'default \*-android-b.conf' '$W/lc' && grep -qx 'timeout 15' '$W/lc' && [ \$(grep -c '^default' '$W/lc') = 1 ]"
+check "loader.conf 一字节不变（set_active 不再改 default，规格 8.11）" cmp "$W/lc0" "$W/lc"
+sums "$W/a.img" "$MA" "$W/sa1.json"
+check "set_active 只动了 misc（ESP 不碰）" same_except "$W/sa0.json" "$W/sa1.json" '^p4:misc$'
 check "current-slot 跟着变成 b（同上游 fastbootd）" test "$(getv current-slot)" = b
 fb set_active a
 $FX misc-dump "$W/a.img" "$MA" > "$W/md3"; BC3=$(sed -n 's/^bcab=//p' "$W/md3")
@@ -594,7 +604,8 @@ fb flashing unlock; check "flashing unlock OKAY（恒解锁）" out_has "always 
 fb flashing lock; check "flashing lock FAIL" out_has "not supported"
 fb oem log; check "oem log 回日志（含刚才的命令）" out_has "tcp> flashing lock"
 fb oem device-info
-check "oem device-info：盘 / 分区 / BCAB / VAB / ESP" sh -c "grep -q 'bootloader_control _a' '$W/out' && grep -q 'virtual A/B' '$W/out' && grep -q 'loader.conf default' '$W/out'"
+check "oem device-info：盘 / 分区 / BCAB / VAB / ESP（设备节点与 PARTUUID）" sh -c "grep -q 'bootloader_control _a' '$W/out' && grep -q 'virtual A/B' '$W/out' && grep -qE '\\(bootloader\\) ESP: [^ ]+ $(part_uuid "$MA" esp)' '$W/out'"
+check "oem device-info 不再读 loader.conf 的 default" sh -c "! grep -q 'loader.conf' '$W/out'"
 fb oem frobnicate; check "未知 oem → FAIL" out_has "unknown oem command"
 fb boot "$W/boot-new-a.img"; check "boot → FAIL（没有 kexec）" out_has "not supported"
 fb continue; check "continue → FAIL" out_has "not supported"
@@ -626,6 +637,73 @@ check "GPT 在运行中被改 ⇒ 拒绝写" out_has "GPT changed since start-up
 sums "$W/a.img" "$MA" "$W/s9.json"
 check "拒绝之后整盘不变" same_except "$W/s8.json" "$W/s9.json" ''
 stop_daemon
+
+# ======================================================================== 新布局与认 ESP（规格 8.11）
+group "新布局（ESP 上只有 gk3-android.conf，没有直连条目）"
+MN=$W/n/manifest.json
+CL_N="console=tty0 gk3.mode=fastboot gk3.why=bootloader gk3.slot=a gk3.bootver=gk3boot-test gk3.disk=$(part_uuid "$MN" misc)"
+start_daemon "$CL_N" --disks="$LN" || exit 1
+sums "$W/n.img" "$MN" "$W/n0.json"
+fb flash boot_a "$W/boot-new-a.img"
+check "flash boot_a OKAY（ESP 副本不同步，不算失败）" out_has "Finished"
+check "INFO：ESP: no direct entries, nothing to sync" out_has "ESP: no direct entries, nothing to sync"
+sums "$W/n.img" "$MN" "$W/n1.json"
+check "只有 boot_a 变了（ESP 一字节不变）" same_except "$W/n0.json" "$W/n1.json" '^p5:boot_a$'
+fb flash super "$W/super-a.simg"
+check "flash super OKAY（LP 服务槽 a）" out_has "serves slot(s): a"
+fb set_active a
+check "set_active a OKAY：不再要求 ESP 上有 slot_a 的副本（原来的第⑤条已删）" out_has "Finished"
+fb oem device-info
+check "oem device-info：没给 gk3.esp 也按第一级认出 ESP" grep -qE "\(bootloader\) ESP: [^ ]+ $(part_uuid "$MN" esp)" "$W/out"
+sums "$W/n.img" "$MN" "$W/n2.json"
+check "ESP 始终一字节不变（变的只有 boot_a、super 与 set_active 写的 misc）" same_except "$W/n0.json" "$W/n2.json" '^p(4:misc|5:boot_a|7:super)$'
+stop_daemon
+
+group "ESP 上没有第一级：没给 gk3.esp 就不认，给了只认它、不看内容"
+ME=$W/e/manifest.json
+CL_E="console=tty0 gk3.mode=fastboot gk3.why=bootloader gk3.slot=a gk3.bootver=gk3boot-test gk3.disk=$(part_uuid "$ME" misc)"
+start_daemon "$CL_E" --disks="$LE" || exit 1
+sums "$W/e.img" "$ME" "$W/e0.json"
+fb oem device-info
+check "没给 gk3.esp：不认（原因写明找的是 EFI/gk3boot/gk3boot.efi）" out_has "no ESP with EFI/gk3boot/gk3boot.efi on the target disk"
+fb flash boot_a "$W/boot-new-a.img"
+check "  flash boot_a：boot_a 写好，但说明 ESP 没找到（FAIL）" out_has "the ESP copy was NOT updated (no ESP with EFI/gk3boot/gk3boot.efi"
+start_daemon "$CL_E gk3.esp=$(part_uuid "$ME" esp)" --disks="$LE" || exit 1
+fb oem device-info
+check "给了 gk3.esp：只认这个 PARTUUID，不看内容（没有条目也认）" grep -qE "\(bootloader\) ESP: [^ ]+ $(part_uuid "$ME" esp)" "$W/out"
+fb flash boot_a "$W/boot-new-a.img"
+check "  flash boot_a OKAY，ESP 上没有直连条目 ⇒ 不同步" sh -c "grep -q 'Finished' '$W/out' && grep -q 'ESP: no direct entries, nothing to sync' '$W/out'"
+start_daemon "$CL_E gk3.esp=00000000-0000-0000-0000-000000000000" --disks="$LE" || exit 1
+fb oem device-info
+check "gk3.esp 对不上任何分区 ⇒ 不认（不退回按内容找）" out_has "the ESP named by gk3.esp (00000000-0000-0000-0000-000000000000) is not a vfat partition on the target disk"
+sums "$W/e.img" "$ME" "$W/e1.json"
+check "ESP 一字节不变（只动了 boot_a）" same_except "$W/e0.json" "$W/e1.json" '^p5:boot_a$'
+stop_daemon
+
+group "子命令 --loader-menu（\"Other systems\"：LoaderConfigTimeoutOneShot=menu-force，规格 8.11 / 9.1）"
+EV=$W/efivars
+VARF=$EV/LoaderConfigTimeoutOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+var_is_menu_force() {   # 4 字节属性 NV|BS|RT + UTF-16LE "menu-force" + 00 00，一共 26 字节
+    python3 -c "import sys;d=open(sys.argv[1],'rb').read();sys.exit(0 if d==b'\x07\0\0\0'+'menu-force\0'.encode('utf-16-le') else 1)" "$VARF"
+}
+mkdir -p "$EV"
+sums "$W/a.img" "$MA" "$W/lm0.json"
+sub "$CL_A" --loader-menu --efivars="$EV"
+check "变量还没有 ⇒ 写入，退出码 0（得到 $RC）" test "$RC" = 0
+check "  文件内容 = 属性 0x7 + UTF-16LE menu-force + 结尾 NUL（26 字节）" var_is_menu_force
+check "  stdout：LoaderConfigTimeoutOneShot=menu-force" out_has "LoaderConfigTimeoutOneShot=menu-force"
+# 已有的值比 menu-force 短：efivarfs 上一次 write 就是整个变量的新值，这里的普通文件没有截断，旧值长了会留下尾巴
+python3 -c "import sys;open(sys.argv[1],'wb').write(b'\x07\0\0\0'+'5\0'.encode('utf-16-le'))" "$VARF"
+sub "$CL_A" --loader-menu --efivars="$EV"
+check "变量已有别的值（5 秒）⇒ 覆盖，退出码 0（得到 $RC）" test "$RC" = 0
+check "  文件内容 = menu-force" var_is_menu_force
+sub "$CL_A" --loader-menu --efivars="$W/no-efivars"
+check "efivarfs 不可用（目录不在）⇒ 退出码 5（得到 $RC）" test "$RC" = 5
+check "  stdout 说明原因（/init 原样显示在主菜单上）" out_has "Cannot set the boot manager variable"
+sub "$CL_A" --loader-menu --confirm
+check "--confirm 不跟 --wipe-data ⇒ 用法错 2（得到 $RC）" test "$RC" = 2
+sums "$W/a.img" "$MA" "$W/lm1.json"
+check "--loader-menu 不碰盘：整盘一字节不变" same_except "$W/lm0.json" "$W/lm1.json" ''
 
 # ======================================================================== 双系统
 group "双系统布局（Windows ESP、MSR、两个 Basic data partition）"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 一键：gk3boot 拉起执行端的 QEMU 端到端（说明见 README.md §15）。
 #
-#   bash scripts/test-executor.sh              exec-* 四个端到端场景 + 分派相关的三个（bcb-dispatch migrate exec-missing）
+#   bash scripts/test-executor.sh              exec-* 五个端到端场景 + 分派相关的三个（bcb-dispatch migrate exec-missing）
 #   bash scripts/test-executor.sh all          test-boot.sh 的全部场景（含 exec-*）
 #   bash scripts/test-executor.sh exec-wipe    只跑列出的场景
 #
@@ -24,5 +24,5 @@ if [ "${1:-}" = all ]; then
     shift
     exec bash "$ROOT/scripts/test-boot.sh" "$@"
 fi
-[ $# -gt 0 ] || set -- bcb-dispatch migrate exec-missing exec-bootloader exec-wipe exec-bootloop exec-tools
+[ $# -gt 0 ] || set -- bcb-dispatch migrate exec-missing exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems
 exec bash "$ROOT/scripts/test-boot.sh" "$@"
