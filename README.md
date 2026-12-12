@@ -503,7 +503,7 @@ bash scripts/test-probe.sh
 # 第一级与第二级：QEMU端到端（缺省48个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
 bash scripts/test-boot.sh
 
-# gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各292项）
+# gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各309项）
 bash scripts/test-fastbootd.sh
 
 # fastboot.img：QEMU下的11个界面、USB枚举与按键场景

@@ -33,9 +33,29 @@ bad()  { FAILN=$((FAILN + 1)); FAILED+=("$CUR: $*"); echo "  ✗ $*"; }
 check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else bad "$d"; fi; }
 group() { CUR=$1; echo; echo "■ $1"; }
 
+# iflag get|set|clear <路径>：读 / 置 / 清 FS_IMMUTABLE_FL（FS_IOC_GETFLAGS / FS_IOC_SETFLAGS；容器里没有 chattr / lsattr）。
+# efivarfs 给 LOADER GUID 的变量都带这一位（内核的可删除名单里没有这个 GUID），子命令的测试用它冒充 efivarfs
+iflag() {
+    python3 -c '
+import fcntl, os, struct, sys
+L = struct.calcsize("l")        # linux/fs.h：_IOR / _IOW("f", 1 / 2, long)
+GET, SET, IMM = 2 << 30 | L << 16 | 0x6601, 1 << 30 | L << 16 | 0x6602, 0x10
+op, p = sys.argv[1], sys.argv[2]
+fd = os.open(p, os.O_RDONLY | (os.O_DIRECTORY if os.path.isdir(p) else 0))
+f = struct.unpack("i", fcntl.ioctl(fd, GET, struct.pack("i", 0)))[0]
+if op == "get":
+    print("i" if f & IMM else "-")
+elif bool(f & IMM) != (op == "set"):
+    fcntl.ioctl(fd, SET, struct.pack("i", f ^ IMM))
+' "$1" "$2"
+}
+imm_is() { [ "$(iflag get "$1" 2>/dev/null)" = "$2" ]; }   # imm_is <路径> i|-
+
 cleanup() {
     stop_daemon
     for l in "${LOOPS[@]}"; do losetup -d "$l" 2>/dev/null; done
+    # 子命令的测试给变量文件置过 FS_IMMUTABLE_FL：去掉，下一次 rm -rf "$W" 才删得掉（中途退出时也一样）
+    for f in "$W/efivars" "$W/efivars"/*; do [ -e "$f" ] && iflag clear "$f" 2>/dev/null; done
 }
 trap cleanup EXIT
 
@@ -497,12 +517,18 @@ else:
     print("mixed")
 EOF
 }
-sub() {   # sub <cmdline> <子命令参数…>：退出码放进 RC，stdout 在 $W/out
-    local cl=$1
+sub() { sub_as -- "$@"; }   # sub <cmdline> <子命令参数…>：退出码放进 RC，stdout 在 $W/out，这一次的日志在 $W/sublog
+sub_as() {   # sub_as <前缀命令…> -- <cmdline> <子命令参数…>：同 sub，被测的二进制经前缀命令启动（setpriv 去掉某个 capability）
+    local pre=() cl
+    while [ "$1" != -- ]; do pre+=("$1"); shift; done
+    shift
+    cl=$1
     shift
     echo "$cl" > "$W/cmdline"
-    "$BIN" --cmdline="$W/cmdline" --rundir="$W/run" --disks="$LA" --log="$W/daemon.log" "$@" > "$W/out" 2>>"$W/daemon.stderr"
+    "${pre[@]}" "$BIN" --cmdline="$W/cmdline" --rundir="$W/run" --disks="$LA" --log="$W/daemon.log" "$@" > "$W/out" \
+        2>>"$W/daemon.stderr"
     RC=$?
+    cp "$W/daemon.log" "$W/sublog" 2>/dev/null
     cat "$W/daemon.log" >> "$W/daemon-all.log" 2>/dev/null
     : > "$W/daemon.log"
 }
@@ -702,6 +728,30 @@ check "efivarfs 不可用（目录不在）⇒ 退出码 5（得到 $RC）" test
 check "  stdout 说明原因（/init 原样显示在主菜单上）" out_has "Cannot set the boot manager variable"
 sub "$CL_A" --loader-menu --confirm
 check "--confirm 不跟 --wipe-data ⇒ 用法错 2（得到 $RC）" test "$RC" = 2
+# efivarfs 上的变量带 FS_IMMUTABLE_FL：fb_efivar_set_str 先清掉这一位再写，写完设回去，清掉之后写失败也要设回去。上面
+# 普通目录里的文件从不带这一位，只走了"本来就是 0"的分支；这里给它置上（容器是 --privileged，有 CAP_LINUX_IMMUTABLE）
+var_5() { python3 -c "import sys;open(sys.argv[1],'wb').write(b'\x07\0\0\0'+'5\0'.encode('utf-16-le'))" "$VARF"; }
+var_5_imm() {   # 变量原样（5 秒），仍带 FS_IMMUTABLE_FL
+    python3 -c "import sys;sys.exit(0 if open(sys.argv[1],'rb').read()==b'\x07\0\0\0'+'5\0'.encode('utf-16-le') else 1)" "$VARF" &&
+        imm_is "$VARF" i
+}
+var_5; iflag set "$VARF"
+check "冒充 efivarfs：变量文件带 FS_IMMUTABLE_FL（这个文件系统支持 FS_IOC_SETFLAGS）" imm_is "$VARF" i
+sub "$CL_A" --loader-menu --efivars="$EV"
+check "变量带 FS_IMMUTABLE_FL ⇒ 先清这一位再写，退出码 0（得到 $RC）" test "$RC" = 0
+check "  文件内容 = menu-force" var_is_menu_force
+check "  写完之后 FS_IMMUTABLE_FL 已设回" imm_is "$VARF" i
+iflag clear "$VARF"; var_5; iflag set "$VARF"
+sub_as setpriv --bounding-set=-linux_immutable --inh-caps=-linux_immutable -- "$CL_A" --loader-menu --efivars="$EV"
+check "没有 CAP_LINUX_IMMUTABLE（清不掉这一位）⇒ 退出码 5（得到 $RC）" test "$RC" = 5
+check "  stdout 说明原因" out_has "clear the immutable flag of $VARF: Operation not permitted"
+check "  变量原样，仍带 FS_IMMUTABLE_FL" var_5_imm
+iflag clear "$VARF"; var_5; chmod 0444 "$VARF"; iflag set "$VARF"
+sub_as setpriv --bounding-set=-dac_override --inh-caps=-dac_override -- "$CL_A" --loader-menu --efivars="$EV"
+check "清掉这一位之后写入失败（文件 0444，没有 CAP_DAC_OVERRIDE）⇒ 退出码 5（得到 $RC）" test "$RC" = 5
+check "  失败在清位之后：open 报 EACCES（还带这一位时是 EPERM）" out_has "create $VARF: Permission denied"
+check "  变量原样，FS_IMMUTABLE_FL 已设回" var_5_imm
+iflag clear "$VARF"; chmod 0644 "$VARF"
 sums "$W/a.img" "$MA" "$W/lm1.json"
 check "--loader-menu 不碰盘：整盘一字节不变" same_except "$W/lm0.json" "$W/lm1.json" ''
 
@@ -738,6 +788,23 @@ python3 -c "import sys;open(sys.argv[1],'wb').write(b'\x07\0')" "$ONE"
 sub "$CL_A" --clear-oneshot --efivars="$EV"
 check "OneShot 大小不对（2 字节）⇒ 读不了，不删，退出码 5（得到 $RC）" sh -c "[ '$RC' = 5 ] && [ -e '$ONE' ]"
 rm -f "$ONE" "$SEL"
+# efivarfs 上两个变量都带 FS_IMMUTABLE_FL：fb_efivar_delete 先清掉 OneShot 的这一位才能 unlink，unlink 失败时再设回去。
+# 上面普通目录里的文件从不带这一位，只走了"本来就是 0"的分支
+putvar "$SEL" 0x6 gk3-android; putvar "$ONE" 0x7 gk3-android; iflag set "$SEL"; iflag set "$ONE"
+sub "$CL_A" --clear-oneshot --efivars="$EV"
+check "两个变量都带 FS_IMMUTABLE_FL、数据相同 ⇒ 先清这一位再删，退出码 0（得到 $RC）" sh -c "[ '$RC' = 0 ] && [ ! -e '$ONE' ]"
+check "  Selected 不动，仍带 FS_IMMUTABLE_FL" imm_is "$SEL" i
+putvar "$ONE" 0x7 gk3-android; iflag set "$ONE"
+sub_as setpriv --bounding-set=-linux_immutable --inh-caps=-linux_immutable -- "$CL_A" --clear-oneshot --efivars="$EV"
+check "没有 CAP_LINUX_IMMUTABLE（清不掉这一位）⇒ 不删，退出码 5（得到 $RC）" test "$RC" = 5
+check "  OneShot 仍在，仍带 FS_IMMUTABLE_FL" imm_is "$ONE" i
+chmod 0555 "$EV"
+sub_as setpriv --bounding-set=-dac_override --inh-caps=-dac_override -- "$CL_A" --clear-oneshot --efivars="$EV"
+chmod 0755 "$EV"
+check "清掉这一位之后 unlink 失败（目录 0555，没有 CAP_DAC_OVERRIDE）⇒ 退出码 5（得到 $RC）" test "$RC" = 5
+check "  失败在清位之后：unlink 报 EACCES（还带这一位时是 EPERM）" grep -qF "unlink $ONE: Permission denied" "$W/sublog"
+check "  OneShot 仍在，FS_IMMUTABLE_FL 已设回" imm_is "$ONE" i
+iflag clear "$ONE"; iflag clear "$SEL"; rm -f "$ONE" "$SEL"
 sub "$CL_A" --clear-oneshot --efivars="$W/no-efivars"
 check "efivarfs 不可用（目录不在）⇒ 等于没有 OneShot，退出码 0（得到 $RC）" test "$RC" = 0
 sums "$W/a.img" "$MA" "$W/co1.json"
