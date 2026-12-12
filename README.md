@@ -258,7 +258,7 @@ id=<16位小写十六进制，不为全0>
 
 ### 4.4 终止路径
 
-没有任何第二级可用时，第一级在ConOut上输出`gk3boot: no usable boot program under \EFI\gk3boot\`与每个候选的原因，然后：
+没有任何第二级可用时，第一级在ConOut上输出`gk3boot: no usable boot program under \EFI\gk3boot\`与每个候选的原因；一个版本都没有试过时另起一行`nothing to try: <N> version directories found, none usable; GK3 record <valid|invalid|unreadable>[; <gk3.s1why的各项>]`，说明是没有可用的版本目录（没有，或都按记录与登记排除了），而不是加载失败。第一级不写ESP日志，屏幕是唯一的诊断。然后：
 
 - 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`）时写`LoaderConfigTimeoutOneShot=menu-force`（属性`NV|BS|RT`，读回核对），10秒后冷复位：外层显示菜单、不倒计时，用户可以进入其他系统或安装器。
 - 否则关闭看门狗，60秒后关机。

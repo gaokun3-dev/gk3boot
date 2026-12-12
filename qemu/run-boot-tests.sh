@@ -1362,6 +1362,8 @@ EOF
             Q=(--stop-on "Restarting into the boot menu in 10 s" --stop-delay 30)
             s1_run "$s" "$d" 1 || r=1
             t "第一级说了没有可用的第二级" grep -qF 'gk3boot: no usable boot program under \EFI\gk3boot\' "$d/serial-1.txt" || r=1
+            t "  一个版本都没试过：另起一行说明找到几个版本目录、记录是否有效与原因" \
+                grep -qE '^  nothing to try: 0 version directories found, none usable; GK3 record invalid; no_cur' "$d/serial-1.txt" || r=1
             t "外层支持 LoaderConfigTimeoutOneShot：写变量、10 秒后复位" \
                 grep -q '^Restarting into the boot menu in 10 s' "$d/serial-1.txt" || r=1
             t "第一级只跑了一次（复位后外层没有再启动它）" \

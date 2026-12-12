@@ -284,6 +284,15 @@ static void __attribute__((noreturn)) terminal(void)
     for (unsigned i = 0; i < n_tried; i++)
         gk3_screenf("  %s (%s): %s\n", S->tried[i].ver, kKind[S->tried[i].kind < 5 ? S->tried[i].kind : 0],
                     S->tried[i].why);
+    /* 一个版本都没试过：说明是没有可用的版本目录（没有，或都按记录与登记排除了），而不是加载失败。第一级不写 ESP 日志，
+     * 以后也只由安装器更新，屏幕上这一行是唯一的诊断 */
+    if (!self_why[0] && !n_tried) {
+        char w[160];
+        if (gk3_s1why_format(plan.why, w, sizeof(w)) < 0)
+            w[0] = 0;
+        gk3_screenf("  nothing to try: %u version directories found, none usable; GK3 record %s%s%s\n", S->n_scan,
+                    !disk_ok ? "unreadable" : rec_valid ? "valid" : "invalid", w[0] ? "; " : "", w);
+    }
     /* 外层支持 LoaderConfigTimeoutOneShot 时让它显示菜单、不倒计时；写不进去就不复位（否则外层又启动我们，循环） */
     if (gk3_bli_features(&f) && (f & GK3_BLI_FEAT_CONFIG_TIMEOUT_ONE_SHOT) &&
         !EFI_ERROR(gk3_bli_set(u"LoaderConfigTimeoutOneShot", "menu-force"))) {
