@@ -13,11 +13,8 @@
 
 #include "gk3efi.h"
 
-#define GK3_KEY_POWER 0x1u
-#define GK3_KEY_UP    0x2u
-#define GK3_KEY_DOWN  0x4u
-
-/* 只读 which 里的键，返回其中按下的那些（GK3_KEY_* 的组合）。 */
+/* 只读 which 里的键（GK3_KEY_POWER / UP / DOWN，定义在 gk3core.h：libgk3core 的触发判定 gk3_keys_menu 也用），
+ * 返回其中按下的那些。 */
 unsigned gk3_keys_read(unsigned which);
 
 #endif

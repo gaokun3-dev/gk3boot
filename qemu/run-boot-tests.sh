@@ -24,8 +24,8 @@
 #   force-a  同 linux-b 的 misc，选项加 gk3.slot=a → 决策照算照记，实际启动 _a（event=forced）
 #   strictnx linux-a 换 AAVMF 的 strict-NX 固件（镜像保护最严的 edk2 配置）：缓冲区 LoadImage 的内核会不会被拒
 #   espfull  linux-a + ESP 一个字节都不剩：建日志目录 VOLUME_FULL，记在屏幕上，照样交接（写日志失败不能挡启动）
-#   badsha   boot_a 坏一个 kernel 字节（头里的 id 不变）→ SHA1(id) 不对 → fail-open：写日志、原因上屏幕、由 gk3boot 关机；
-#            不写 OneShot、不复位，misc 逐字节不变
+#   badsha   boot_a 坏一个 kernel 字节（头里的 id 不变）→ SHA1(id) 不对 → fail-open：写日志、原因上屏幕、fail-open 菜单
+#            （gk3.menupick=poweroff 当作选了关机）→ 由 gk3boot 关机；不写 OneShot、不复位，misc 逐字节不变
 #   miscerr  QEMU blkdebug 让第二级读的 misc 前 64 KiB 里 LBA 154 读出 EIO（第一级只读 LBA 50–53 的记录，照常加载第二级）
 #            → fail-open，同上
 #
@@ -38,7 +38,7 @@
 #   bcb-present      BCB = boot-recovery --wipe_data，gk3.dispatch=0 → 照常启动 _a、BCB 原样；第一次记 BCB_IGNORED 事件 + 日志，
 #                    第二次不重复
 #   vab-merging      VAB 合并中、active 槽 _b 不可启动 → 不回落到 _a（守卫）→ 执行端 why=merging，ESP 上没有 fastboot.img →
-#                    fail-open → gk3boot 关机；misc 一个字节不变
+#                    fail-open（在按键菜单之前，gk3.menupick=poweroff 用在 fail-open 菜单上）→ gk3boot 关机；misc 一个字节不变
 #   bcb-dispatch     gk3.dispatch=1 + 已迁移的 GK3 记录 + wipe BCB，ESP 上没有执行端 → 记日志、照常启动、BCB 原样（不消费）
 #   migrate          gk3.dispatch=1、没有迁移标记、存量 wipe BCB → 首跑迁移：只清不执行、置标记（§4.10）
 #   exec-missing     同 bcb-dispatch，BCB 换成 bootonce-bootloader
@@ -66,8 +66,18 @@
 #   exec-tools       测试条目（gk3.action=fastboot gk3.dispatch=0，经 OneShot）→ 执行端；分派关 ⇒ reboot bootloader 原地重起（11）；
 #                    之后 reboot → gk3-android.conf → 第一级 → 第二级 → Android
 #
-# 启动菜单（efi/boot/menu.c；QEMU 里没有 PMIC 按不了音量键，用 gk3.menupick 当作选了某一项）：
-#   menu-poweroff 选关机 → 什么都不启动、QEMU 自己关掉
+# 启动菜单（efi/boot/menu.c，规格 8.3–8.6；QEMU 里没有 PMIC 按不了键，用 gk3.menupick 当作选了某一项，它只用在本次运行
+# 第一次要显示的菜单上）：
+#   menu-poweroff    选关机 → 什么都不启动、QEMU 自己关掉
+#   menu-other       选其他系统 → LoaderConfigTimeoutOneShot=menu-force → 冷复位 → systemd-boot 停在菜单上、不倒计时
+#   menu-recovery    boot_a 是 recovery-as-boot 结构，选恢复模式 → 不加 force_normal_boot 启动 boot_a；misc 不变
+#   menu-fox         EFI/gk3recovery/ramdisk.img 在，选第三方 Recovery → boot_a 的内核 + 这一份 initrd；misc 不变
+#   menu-fox-absent  没有 ramdisk.img，选第三方 Recovery → 不可用，按"启动 Android"处理
+#   failopen-menu    两个 boot_x 都损坏（内容错误）、没有执行端 → fail-open 菜单（menupick=poweroff）→ 关机，不复位、
+#                    不写 OneShot、misc 不变
+#   failopen-trial   试启动版本遇到 VAB 合并中、_b 不可启动且没有执行端 → fail-open，记录标试启动失败（aux 4）；
+#                    menupick=android → 冷复位 → 第一级加载当前版本（它同样 fail-open 时停下）
+#   failopen-idle    （不在缺省列表）fail-open 不给 menupick → 300 秒没有输入 → 由 gk3boot 关机
 #
 # 两级加载（第一级 efi/stage1/stage1.c；fixture.py mkdisk --layout s1|legacy）。第二级用本次构建的 gk3boot.efi（real）或假第二级
 # qemu/fake-s2.c（print / return / reset：先在串口上打出自己所在的目录与收到的 LoadOptions）。用真第二级的场景大多让它跑观察模式
@@ -111,7 +121,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           action-normal action-tries bcb-present vab-merging bcb-dispatch migrate exec-missing hint-last-slot
           boot-corrupt-switch boot-ioerr boot-corrupt-trial
           rab-normal rab-recovery
-          menu-poweroff
+          menu-poweroff menu-other menu-recovery menu-fox menu-fox-absent failopen-menu failopen-trial
           s1-cur s1-options s1-trial-ok s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
           s1-trial-missing s1-trial-nowrite s1-norecord-pointer s1-norecord-scan s1-record-newer s1-none
           legacy-migrate legacy-trial-reset legacy-trial-reset-scan)
@@ -142,6 +152,8 @@ IMARK=gk3-initrd-$RUN
 $FX initramfs --init "$P/init" --marker "$IMARK" --out "$P/initramfs.cpio.gz" || exit 1
 IMARK_RAB=gk3-initrd-rab-$RUN
 $FX initramfs --init "$P/init" --marker "$IMARK_RAB" --out "$P/initramfs-rab.cpio.gz" --rab || exit 1
+IMARK_FOX=gk3-initrd-fox-$RUN     # 冒充第三方 Recovery（EFI/gk3recovery/ramdisk.img）的 initramfs
+$FX initramfs --init "$P/init" --marker "$IMARK_FOX" --out "$P/initramfs-fox.cpio.gz" || exit 1
 python3 qemu/qemu_run.py --dumpdtb "$P/virt.dtb" --machine-opts acpi=off || exit 1
 for s in a b; do
     $FX fdt-mark "$P/virt.dtb" "$P/dtb-$s.dtb" gk3,fixture-marker "gk3boot-dtb-$s-$RUN" || exit 1
@@ -433,13 +445,13 @@ for s in "${SCEN[@]}"; do
             --decision "boot slot=_a active=_a fallback=0" \
             --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK" ;;
     badsha)
-        say "badsha：boot_a 的 SHA1(id) 对不上 → fail-open：原因上屏幕，由 gk3boot 关机（不写 OneShot、不复位）"
-        s1fresh "$d" "$OBS" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --corrupt-a && \
+        say "badsha：boot_a 的 SHA1(id) 对不上 → fail-open 菜单（menupick=poweroff）→ 由 gk3boot 关机（不写 OneShot、不复位）"
+        s1fresh "$d" "$OBS gk3.menupick=poweroff" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --corrupt-a && \
         run_one badsha "$d" -- --kind failopen --stage boot --decision "boot slot=_a active=_a fallback=0" \
             --log-has '^!! FAIL-OPEN at boot: boot_a: SHA1\(id\) MISMATCH' ;;
     miscerr)
         say "miscerr：第二级读 misc 时 EIO（QEMU blkdebug）→ fail-open，同上"
-        s1fresh "$d" "$OBS" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
+        s1fresh "$d" "$OBS gk3.menupick=poweroff" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
             # misc 在 LBA 34–2047；第二级读前 64 KiB（LBA 34–161），第一级只读 misc+8 KiB 的记录（LBA 50–53）。
             # 注入点选 LBA 154：避开 GPT（0–33）与记录、也避开 PartitionDxe 在 misc 这个子分区上探 MBR / GPT /
             # El Torito / UDF 时读的几处（≤ LBA 106）
@@ -507,8 +519,8 @@ for s in "${SCEN[@]}"; do
             act_run "$s" "$d" 2 || r=1
             [ $r = 0 ]; } ;;
     vab-merging)
-        say "vab-merging：VAB 合并中、_b 不可启动 → 守卫：不回落 _a → 执行端 why=merging 不可用 → fail-open → 关机"
-        s1fresh "$d" "" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-merging.bin" && {
+        say "vab-merging：VAB 合并中、_b 不可启动 → 守卫：不回落 _a → 执行端 why=merging 不可用 → fail-open（menupick=poweroff）→ 关机"
+        s1fresh "$d" "gk3.menupick=poweroff" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-merging.bin" && {
             Q=()
             C=(--kind failopen --stage decision --decision "merging slot=_b active=_b fallback=0"
                --log-has '^vab: valid merge_status=3 source=_a$'
@@ -780,6 +792,115 @@ EOF
             $FX misc-get "$d/disk.img" "$d/manifest.json" "$d/misc-after-1.bin" || r=1
             t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.log'" || r=1
             t "QEMU 是入口关的机（不是超时）" grep -q '^# qemu exit=0' "$d/serial-1.log" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    menu-other)
+        say "menu-other：menupick=other → LoaderConfigTimeoutOneShot=menu-force → 冷复位 → systemd-boot 停在菜单上、不倒计时"
+        s1fresh "$d" "gk3.menupick=other" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
+            r=0
+            # 复位后菜单不倒计时，不会自己结束：看到菜单后再等 20 秒
+            Q=(--stop-on "Reboot Into Firmware Interface" --stop-delay 20)
+            s1_run "$s" "$d" 1 || r=1
+            t "复位了一次（固件两次加载外层）" test "$(grep -c 'BdsDxe: loading Boot0001' "$d/serial-1.txt")" = 2 || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            t "没有新的 ESP 日志（用户选的项，不是异常）" test ! -s "$d/newlogs-1.txt" || r=1
+            t "复位后 systemd-boot 画了菜单、没有倒计时（变量 menu-force）" python3 - "$d/serial-1.txt" <<'EOF'
+import sys
+s = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+after = s.split("BdsDxe: loading Boot0001")[2].split("# STOPPED")[0]
+assert "Android (test options)" in after and "Reboot Into Firmware Interface" in after, "菜单没画出来"
+assert "Boot in" not in after, "还在倒计时"
+EOF
+            [ $? = 0 ] || r=1
+            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删（boot.c:1623-1626）
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    menu-recovery)
+        say "menu-recovery：boot_a 是 recovery-as-boot 结构，menupick=recovery → 不加 force_normal_boot 启动 boot_a；misc 不变"
+        s1fresh "$d" "gk3.menupick=recovery" --boot-a "$P/linux-a-rab.img" --boot-b "$P/linux-b.img" && {
+            Q=(--machine-opts acpi=off)
+            C=(--kind linux --bootimg "$P/linux-a-rab.img" --slot a --event menu-recovery
+               --log-has '^menu: items android recovery other poweroff '
+               --log-has '^menu: gk3\.menupick=recovery$'
+               --log-has "^note: menu: recovery -> boot_a's recovery; BCB / tries / streak untouched$"
+               --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK_RAB")
+            M=(--unchanged)
+            act_run "$s" "$d" 1; } ;;
+    menu-fox|menu-fox-absent)
+        if [ "$s" = menu-fox ]; then
+            say "menu-fox：EFI/gk3recovery/ramdisk.img 在，menupick=fox → boot_a 的内核 + 这一份 initrd；misc 不变"
+        else
+            say "menu-fox-absent：没有 EFI/gk3recovery/ramdisk.img，menupick=fox → 不可用，按启动 Android 处理"
+        fi
+        s1fresh "$d" "gk3.menupick=fox" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
+            Q=(--machine-opts acpi=off)
+            if [ "$s" = menu-fox ]; then
+                $FX esp-put "$d/disk.img" "$d/manifest.json" EFI/gk3recovery/ramdisk.img --file "$P/initramfs-fox.cpio.gz" \
+                    >/dev/null || false
+                C=(--kind linux --bootimg "$P/linux-a.img" --slot a --event fox
+                   --log-has '^menu: items android fox other poweroff '
+                   --log-has "^note: menu: third-party recovery -> EFI/gk3recovery/ramdisk.img with boot_a's kernel; "
+                   --log-has '^fox: initrd EFI/gk3recovery/ramdisk.img [0-9]+ bytes '
+                   --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK_FOX")
+                M=(--unchanged)
+            else
+                C=(--kind linux --bootimg "$P/linux-a.img" --slot a --event none --streak 1
+                   --log-has '^menu: items android other poweroff '
+                   --log-has '^menu: gk3\.menupick=fox \(not available: start Android\)$'
+                   --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK")
+                M=(--rec-streak 1 --rec-flags 1 --rec-events 1 --rec-event migrated:-:1 --s2 last=1)
+            fi
+            act_run "$s" "$d" 1; } ;;
+    failopen-menu)
+        say "failopen-menu：两个 boot_x 都损坏、没有执行端 → fail-open 菜单（menupick=poweroff）→ 关机；不复位、不写 OneShot"
+        s1fresh "$d" "gk3.menupick=poweroff" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-both-ok.bin" \
+            --corrupt-a --corrupt-b && {
+            Q=()
+            C=(--kind failopen --stage decision --decision "boot slot=_a active=_a fallback=0"
+               --log-has '^note: boot_a content error .*: _a marked unbootable, event boot_corrupt \(aux 2\); selected again: boot slot=_b '
+               --log-has '^note: boot_b content error too .*: _b marked unbootable, event boot_corrupt \(aux 2\); neither slot is bootable$'
+               --log-has '^!! FAIL-OPEN at decision: noslot: the executor \(why=noslot\) is unavailable: .*fastboot\.img: not on the ESP'
+               --log-has '^menu: items android other poweroff ')
+            M=(--unchanged)
+            act_run "$s" "$d" 1; } ;;
+    failopen-trial)
+        say "failopen-trial：试启动版本 0.4.1 遇到 VAB 合并中、_b 不可启动、没有执行端 → fail-open，标试启动失败（aux 4）；"
+        say "  menupick=android → 冷复位 → 第一级加载当前版本（它同样 fail-open，停下）"
+        s1fresh "$d" "gk3.menupick=android" --s2-dir 0.4.1=real --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --misc "$P/misc-merging.bin" && \
+            $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-trial 0.4.1 --s2-state pending --s2-left 3 --s2-slot b \
+                --s2-req-id 9999999999999999 >/dev/null && {
+            r=0
+            Q=(--stop-on "gk3boot.result=fail-open stage=decision dir=$V trial=0" --stop-delay 1)
+            s1_run "$s" "$d" 1 || r=1
+            t "第 1 次（试启动版本 0.4.1，gk3.trial=1）fail-open" \
+                grep -q '^gk3boot.result=fail-open stage=decision dir=0.4.1 trial=1 ' "$d/serial-1.txt" || r=1
+            t "  标试启动失败（aux 4）并写回" \
+                grep -q '^fail-open: trial version 0.4.1 marked failed (event s2_trial_failed, aux 4)' "$d/serial-1.txt" || r=1
+            t "  fail-open 菜单：menupick=android → 冷复位" sh -c "
+                grep -q '^fail-open: gk3.menupick=android\$' '$d/serial-1.txt' &&
+                grep -q '^fail-open: start Android again: ResetSystem(EfiResetCold)' '$d/serial-1.txt'" || r=1
+            t "第 2 次：第一级加载当前版本（gk3.trial=0）" sh -c "
+                grep -q '^gk3boot.result=fail-open stage=decision dir=$V trial=0 ' '$d/serial-1.txt' &&
+                test \$(grep -c '^!! FAIL-OPEN at decision: merging: the executor (why=merging) is unavailable' '$d/serial-1.txt') = 2" || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            # 只有试启动的标记：left 3→2（第一级）再到 0、state failed、事件 s2_trial_failed（_b，aux 4）；BCB / BCAB / VAB 不动
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 1 \
+                --rec-event s2_trial_failed:b:4 --s2 state=failed --s2 trial=0.4.1 --s2 left=0 --s2 cur="$V" || r=1
+            [ $r = 0 ]; } ;;
+    failopen-idle)
+        say "failopen-idle：fail-open 不给 menupick → 300 秒没有输入 → 由 gk3boot 关机（规格 8.4 第 7 步）"
+        s1fresh "$d" "$OBS" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --corrupt-a && {
+            r=0
+            Q=()
+            s1_run "$s" "$d" 1 || r=1
+            t "fail-open 之后 300 秒没有输入，由 gk3boot 关机" sh -c "
+                grep -q '^!! FAIL-OPEN at boot: ' '$d/serial-1.txt' &&
+                grep -q '^gk3boot.result=poweroff (fail-open: no input for 300 s) ' '$d/serial-1.txt' &&
+                grep -q '^# qemu exit=0 ' '$d/serial-1.txt'" || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     s1-cur)

@@ -624,6 +624,32 @@ bool gk3_s1_scan_skip(const uint8_t *rec, bool rec_ok, const gk3_s2req *req, con
 long gk3_s1_loadopts(const uint16_t *in, size_t in_chars, const char *s1ver, const char *ver, bool trial,
                      uint16_t why, uint16_t *out, size_t out_chars);
 
+/* ------------------------------------------------------------------ 开机菜单的触发（规格 8.2，core/src/keys.c） */
+
+/* 三个键（第二级 efi/lib/gk3keys.c 读 PMIC 电平时也用这几个位） */
+#define GK3_KEY_POWER 0x1u
+#define GK3_KEY_UP    0x2u
+#define GK3_KEY_DOWN  0x4u
+#define GK3_KEYS_POLL_MS 10u     /* 只按着电源键时，每隔这么久读一次 */
+#define GK3_KEYS_WAIT_MS 2000u   /* 只按着电源键时最多等这么久 */
+
+typedef struct {
+    unsigned (*read)(void *ctx, unsigned which);   /* 只读 which 里的键，返回其中按下的（GK3_KEY_*）；出错按"没按" */
+    uint64_t (*now_ms)(void *ctx);                  /* 单调的毫秒数 */
+    void (*sleep_ms)(void *ctx, unsigned ms);
+    void *ctx;
+} gk3_keys_io;
+
+typedef struct {
+    bool menu;                 /* 显示菜单 */
+    bool power, up, down;      /* power：第一次读到的电源键；up / down：最后一次读到的音量键 */
+    uint32_t waited_ms;        /* 只按着电源键时等了多久 */
+} gk3_keys_out;
+
+/* 开机时要不要显示菜单：电源键没按着就不显示（只读一次电源键，不等待）；电源键与音量键都按着就显示；只按着电源键时
+ * 每 GK3_KEYS_POLL_MS 读一次、最多 GK3_KEYS_WAIT_MS：音量键按下 → 显示，电源键松开或到时 → 不显示。返回 out->menu。 */
+bool gk3_keys_menu(const gk3_keys_io *io, gk3_keys_out *out);
+
 /* ------------------------------------------------------------------ boot.img v0–v2 */
 
 #define GK3_BOOT_MAGIC "ANDROID!"

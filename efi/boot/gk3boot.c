@@ -33,9 +33,13 @@
  * 不 fail-open。经第一级时传给 Android androidboot.gk3boot.s1 / dir（另有 trial=1、s1why）；gk3.s1why 里有 no_cur、
  * cur_load、cur_returned、pointer、scan 之一时，动作模式在 GK3 记录里追加事件 s2_fallback。
  *
- * fail-open：可恢复的处理（进执行端等）都做过之后仍无法启动 Android（执行端不可用、boot_x 无法使用、交接返回、选项不合法、
- * 未找到盘等）→ 写 ESP 日志、原因上屏幕 → 关掉看门狗、60 秒后关机。不冷复位、不返回外层：返回或复位都会让外层再次启动
- * 我们，形成无人值守的重启循环。
+ * 启动菜单（规格 8.2–8.5，menu.c）：开机时按着电源键再按音量键（libgk3core 的 gk3_keys_menu 判定；电源键没按着时零等待），
+ * 动作模式的正常入口在分派之前弹出：启动 Android、恢复模式、刷机模式、第三方 Recovery、其他系统、关机，只列当时走得通的项。
+ *
+ * fail-open（规格 8.6）：可恢复的处理（换槽、进执行端）都做过之后仍无法启动 Android（执行端不可用、boot_x 无法使用、交接
+ * 返回、选项不合法、未找到盘等）→ 写 ESP 日志；试启动版本把试启动标成失败（动作模式）→ fail-open 菜单：上方是原因，下方是
+ * 当时可用的项（"启动 Android" = 冷复位重试）。菜单连续 300 秒没有输入就关机；没有 GOP 时 60 秒后关机。除了用户选的项，
+ * 不冷复位、不返回外层：返回或复位都会让外层再次启动我们，形成无人值守的重启循环。
  *
  * LoadOptions（条目的 options 行，空格分隔；第一级原样转交）：
  *   gk3.observe=0|1   1 = 观察模式；0 或不带 = 动作模式
@@ -47,8 +51,8 @@
  *   gk3.initrd=<ESP 路径>  第三方 recovery：用这一份 initrd、boot_x 的内核启动（不碰 BCB / tries）
  *   gk3.touchmap=<0-7>  启动菜单的触摸坐标映射（menu.h），缺省 0
  *   gk3.menudebug=0|1   启动菜单底部显示触摸原始坐标（校准 touchmap 用）
- *   gk3.menupick=<项>   不画菜单、当作选了这一项（android|recovery|fastboot|poweroff；QEMU 场景用，
- *                       QEMU 里没有 PMIC，按不了音量键）
+ *   gk3.menupick=<项>   本次运行第一次要显示的菜单（按键菜单或 fail-open 菜单）不画、当作选了这一项
+ *                       （android|recovery|fastboot|fox|other|poweroff；给了就视为按键触发；QEMU 场景用，QEMU 里没有 PMIC）
  */
 #include "gk3efi.h"
 
@@ -102,7 +106,7 @@ static struct {
 static unsigned g_hint;                /* 生效的 hint（step_misc 定：gk3.hint > 记录里的 last_slot > a） */
 static char g_serial[64];              /* SMBIOS的整机序列号（step_serial），最长63个字符，与gk3-fastbootd的G.serial相同；空 = 不传 */
 static bool g_fox;                     /* gk3.initrd 给了：这一趟是启动 ESP 上的第三方 recovery（不碰 BCB / tries） */
-static bool g_menu;                    /* 开机时按住了音量键：动作模式里在分派之前弹启动菜单 */
+static bool g_menu;                    /* 开机时按着电源键再按音量键（或给了 gk3.menupick）：动作模式里在分派之前弹启动菜单 */
 
 #define MS() ((unsigned long long)(gk3_us_since(T0) / 1000u))
 #define MSF(us) (unsigned long long)((us) / 1000u), (unsigned long long)((us) / 100u % 10u)
@@ -170,8 +174,13 @@ static void pre_start(void)
     gk3_log_close(&g_log);
 }
 
-/* Android 确实无法启动时：记日志并写入 ESP、原因上屏幕，关掉看门狗、60 秒后关机。不冷复位、不返回外层（返回或复位
- * 都会让外层再次启动我们，无人值守时形成重启循环），也不写 LoaderEntryOneShot 去别的条目。 */
+static void failopen_mark_trial(void);                                  /* GK3 记录一节 */
+static void __attribute__((noreturn)) failopen_menu(const char *why);    /* main 之前 */
+
+/* Android 确实无法启动时（规格 8.6；可恢复的处理 —— 换槽、进执行端 —— 都已做过）：记日志并写入 ESP；试启动版本把
+ * 试启动标成失败（动作模式、记录可写时）；然后显示 fail-open 菜单（上方是原因，下方是当时可用的项），由用户选择。
+ * 不冷复位（除用户选择的项外）、不返回外层（返回或复位都会让外层再次启动我们，无人值守时形成重启循环），也不写
+ * LoaderEntryOneShot 去别的条目。菜单里选的项再失败时回到这里、换成新的原因。 */
 static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char *stage, const char *fmt, ...)
 {
     static char why[512];
@@ -183,16 +192,13 @@ static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char
     gk3_lg.screen = true;              /* 动作模式平时不上屏幕；失败要让人看得见 */
     log_ensure();
     gk3_logf("\n!! FAIL-OPEN at %s: %s\n", stage, why);
-    gk3_logf("gk3boot.result=fail-open stage=%s t=%llu ms\n", stage, MS());
-    gk3_log_close(&g_log);
+    gk3_logf("gk3boot.result=fail-open stage=%s dir=%s trial=%u t=%llu ms\n", stage, s1.ver[0] ? s1.ver : "-",
+             s1.trial, MS());
+    failopen_mark_trial();
     if (gk3_lg.file_failed)
         gk3_screenf("!! log file write failed: %s (log is incomplete)\n", gk3_efi_strerror(gk3_lg.file_err));
-    gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
-    gk3_screenf("Android cannot be started. Powering off in 60 s\n");
-    gk3_bs->Stall(60 * 1000 * 1000);
-    gk3_rt->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
-    for (;;)
-        gk3_bs->Stall(1000000);
+    gk3_log_sync();
+    failopen_menu(why);
 }
 
 /* ------------------------------------------------------------------ 选项 */
@@ -664,6 +670,19 @@ static struct {
     CHAR16 *cmdline16;
 } ex;
 
+/* 放掉准备好的执行端（又要改成启动 Android / recovery，或要换一个 why 重新准备） */
+static void executor_drop(void)
+{
+    if (ex.img)
+        gk3_free_pages(ex.img, ex.len);
+    if (ex.cmdline16)
+        gk3_free(ex.cmdline16);
+    ex.img = NULL;
+    ex.len = 0;
+    ex.cmdline16 = NULL;
+    ex.why = NULL;
+}
+
 /* 准备执行端：读本目录的 fastboot.img、读同一个 boot_x 的内核（slot 不行就另一槽）、拼 cmdline。
  * 只读，不写盘。成功返回 NULL；失败返回原因（调用方照常启动 Android / fail-open）。 */
 static const char *prepare_executor(const char *why, unsigned slot)
@@ -674,6 +693,7 @@ static const char *prepare_executor(const char *why, unsigned slot)
     const char *e1;
     EFI_STATUS st;
 
+    executor_drop();
     if (!self_li || !gk3_image_dir(self_li->FilePath, path, sizeof(path) / sizeof(path[0]) - 16))
         return "cannot tell this loader's own directory (LoadedImage FilePath)";
     {
@@ -794,6 +814,7 @@ static const char *prepare_fox(void)
 /* ------------------------------------------------------------------ 动作模式：GK3 记录 + 分派 */
 
 static uint8_t g_rec[GK3_REC_SIZE];
+static bool g_rec_ready;               /* 动作模式里 rec_prepare 之后：g_rec 可用、misc 可写（fail-open 标试启动失败用） */
 
 static void rec_prepare(const uint8_t *m)
 {
@@ -810,6 +831,7 @@ static void rec_prepare(const uint8_t *m)
     } else {
         gk3_memcpy(g_rec, old, GK3_REC_SIZE);
     }
+    g_rec_ready = true;
     /* 第一级不是按记录直接加载的（规格 4.1 事件 16）：随这次开机写回的记录一起记下 */
     uint32_t aux = GK3_S1W_EV_AUX(s1.why);
     if (s1.via && aux) {
@@ -833,6 +855,29 @@ static gk3_err rec_write(const char *what)
         gk3_logf("gk3rec: written (%s), boot_streak=%u ok_streak=%u flags=0x%x (read back OK)\n", what,
                  gk3_rec_boot_streak(g_rec), gk3_rec_ok_streak(g_rec), gk3_rec_flags(g_rec));
     return e;
+}
+
+/* fail-open 第 2 步（规格 8.6、8.8）：这次是试启动版本、动作模式、记录可写 → 把试启动标成失败（aux 4）并写回，
+ * 用户选"启动 Android"复位后，第一级加载当前版本。观察模式不写 misc。 */
+static void failopen_mark_trial(void)
+{
+    if (!s1.via || !s1.trial)
+        return;
+    if (opt.observe) {
+        gk3_logf("fail-open: trial version %s; observe mode, the GK3 record is not written\n", s1.ver);
+        return;
+    }
+    if (!g_rec_ready) {
+        gk3_logf("fail-open: trial version %s, but the GK3 record was not read yet; not marked failed\n", s1.ver);
+        return;
+    }
+    if (!gk3_s1_trial_failed(g_rec, GK3_S2F_FAILOPEN)) {
+        gk3_logf("fail-open: trial version %s, but the GK3 record holds no pending trial; nothing marked\n", s1.ver);
+        return;
+    }
+    if (!rec_write("trial-failed"))
+        gk3_logf("fail-open: trial version %s marked failed (event s2_trial_failed, aux 4); the first stage loads "
+                 "the current version next time\n", s1.ver);
 }
 
 /* 启动 Android 的那一次（动作模式）：boot_streak +1、ok_streak、回落事件、分派关时的 BCB 记录。bcb_done = 这份 BCB
@@ -970,10 +1015,17 @@ static void commit_recovery(const gk3_bcb_info *bi, const gk3_disp_plan *dp)
     gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
 }
 
-/* ------------------------------------------------------------------ 2''. 启动菜单
+/* ------------------------------------------------------------------ 2''. 启动菜单（规格 8.2–8.5）
  *
- * 只列这一次真的走得通的项：recovery 要这一槽的 boot_x 带 recovery，刷机模式要本版本目录里有执行端。
- * 菜单里等人选，期间关掉自己的看门狗，选完重设。 */
+ * 只列这一次真的走得通的项（规格 8.3），只在菜单要显示时才算：recovery 要选中槽的 boot_x 带 recovery，刷机模式要
+ * 本版本目录里有执行端、且至少一个槽的 boot_x 可用，第三方 Recovery 要 \EFI\gk3recovery\ramdisk.img 在、且选中槽的
+ * boot_x 可用，其他系统要外层的 LoaderFeatures 有 CONFIG_TIMEOUT_ONE_SHOT。菜单里等人选，期间看门狗关着
+ * （gk3_menu_run 关），选完重设。 */
+#define FOX_INITRD "EFI/gk3recovery/ramdisk.img"     /* 第三方 Recovery 的固定位置（规格 P5） */
+
+static bool g_slot_known;              /* 选过槽了（set_slot）：菜单可以看选中槽的 boot_x */
+static bool g_pick_used;               /* gk3.menupick 已用在本次运行第一次要显示的菜单上（规格 8.6） */
+
 static bool executor_present(void)
 {
     static CHAR16 path[160];
@@ -986,23 +1038,93 @@ static bool executor_present(void)
     return !EFI_ERROR(gk3_file_exists(self_li->DeviceHandle, path));
 }
 
-static gk3_pick menu_pick(void)
+static unsigned menu_items(void)
 {
     unsigned items = GK3_PICK_BIT(GK3_PICK_ANDROID) | GK3_PICK_BIT(GK3_PICK_POWEROFF);
-    if (!have_boot(g_slot) &&
-        boot_has(GK3_RD_FIRST_STAGE | GK3_RD_RECOVERY) == (GK3_RD_FIRST_STAGE | GK3_RD_RECOVERY))
-        items |= GK3_PICK_BIT(GK3_PICK_RECOVERY);
-    if (executor_present())
-        items |= GK3_PICK_BIT(GK3_PICK_FASTBOOT);
-    gk3_logf("menu: opened; items 0x%x (t=%llu ms)\n", items, MS());
-    if (opt.menupick >= 0) {
-        gk3_logf("menu: gk3.menupick=%s\n", gk3_pick_name((gk3_pick)opt.menupick));
-        return (items & GK3_PICK_BIT(opt.menupick)) ? (gk3_pick)opt.menupick : GK3_PICK_ANDROID;
+    uint64_t f = 0;
+    if (g_slot_known) {
+        bool cur = !have_boot(g_slot);
+        if (cur && boot_has(GK3_RD_FIRST_STAGE | GK3_RD_RECOVERY) == (GK3_RD_FIRST_STAGE | GK3_RD_RECOVERY))
+            items |= GK3_PICK_BIT(GK3_PICK_RECOVERY);
+        if (cur && self_li && !EFI_ERROR(gk3_file_exists(self_li->DeviceHandle, u"\\EFI\\gk3recovery\\ramdisk.img")))
+            items |= GK3_PICK_BIT(GK3_PICK_FOX);
+        if (executor_present() && (cur || !have_boot(g_slot ^ 1)))
+            items |= GK3_PICK_BIT(GK3_PICK_FASTBOOT);
     }
-    gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
-    gk3_pick p = gk3_menu_run(items, opt.touchmap, opt.menudebug);
-    gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
-    return p;
+    if (gk3_bli_features(&f) && (f & GK3_BLI_FEAT_CONFIG_TIMEOUT_ONE_SHOT))
+        items |= GK3_PICK_BIT(GK3_PICK_OTHER);
+    gk3_logf("menu: items");
+    for (unsigned p = 0; p < GK3_PICK_COUNT; p++)
+        if (items & GK3_PICK_BIT(p))
+            gk3_logf(" %s", gk3_pick_name((gk3_pick)p));
+    gk3_logf(" (t=%llu ms)\n", MS());
+    return items;
+}
+
+static void __attribute__((noreturn)) power_off(const char *why)
+{
+    gk3_logf("gk3boot.result=poweroff (%s) t=%llu ms\n", why, MS());
+    gk3_log_close(&g_log);
+    gk3_rt->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+    for (;;)
+        gk3_bs->Stall(1000000);
+}
+
+/* 其他系统（规格 8.5）：LoaderConfigTimeoutOneShot=menu-force（NV|BS|RT，UCS-2 加结尾 NUL，写后读回）后冷复位，外层显示
+ * 菜单、不倒计时。不返回 EFI_SUCCESS（返回后的行为没有标准，Visor 会进 rescue shell）。写不进去时返回，调用方留在菜单里、
+ * 菜单上方显示原因。观察模式同样写（这是用户选的）。 */
+static void other_systems(void)
+{
+    EFI_STATUS st = gk3_bli_set(u"LoaderConfigTimeoutOneShot", "menu-force");
+    if (EFI_ERROR(st)) {
+        anomaly("menu: other systems: writing LoaderConfigTimeoutOneShot=menu-force failed: %s; staying in the menu",
+                gk3_efi_strerror(st));
+        return;
+    }
+    gk3_logf("menu: other systems: LoaderConfigTimeoutOneShot=menu-force written (read back OK); "
+             "ResetSystem(EfiResetCold) t=%llu ms\n", MS());
+    gk3_log_close(&g_log);
+    gk3_rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
+    for (;;)
+        gk3_bs->Stall(1000000);
+}
+
+/* 菜单选了第三方 Recovery：等同 gk3.initrd=EFI/gk3recovery/ramdisk.img（不碰 BCB、不扣 tries、不计 boot_streak） */
+static void use_fox(void)
+{
+    gk3_memcpy(opt.initrd, FOX_INITRD, sizeof(FOX_INITRD));
+    g_fox = true;
+    g_recovery = true;
+    g_event = "fox";
+}
+
+/* 按键调出的菜单（动作模式、选槽之后、分派之前）。gk3.menupick 给出且这是本次运行第一次要显示的菜单：不画，当作选了
+ * 这一项，它当时不可用就按"启动 Android"处理。"其他系统"写变量成功就冷复位，失败就留在菜单里、上方显示原因。 */
+static gk3_pick menu_pick(void)
+{
+    gk3_menu_req rq = {menu_items(), opt.touchmap, opt.menudebug, NULL, false};
+    for (;;) {
+        gk3_pick p = GK3_PICK_ANDROID;
+        if (opt.menupick >= 0 && !g_pick_used) {
+            g_pick_used = true;
+            p = (rq.items & GK3_PICK_BIT(opt.menupick)) ? (gk3_pick)opt.menupick : GK3_PICK_ANDROID;
+            gk3_logf("menu: gk3.menupick=%s%s\n", gk3_pick_name((gk3_pick)opt.menupick),
+                     p == (gk3_pick)opt.menupick ? "" : " (not available: start Android)");
+        } else {
+            gk3_menu_end e = gk3_menu_run(&rq, &p);
+            gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
+            if (e == GK3_MENU_NO_GOP) {
+                gk3_logf("menu: no GOP, starting Android\n");
+                return GK3_PICK_ANDROID;
+            }
+            if (e == GK3_MENU_IDLE)
+                power_off("menu: no input for 300 s");
+        }
+        if (p != GK3_PICK_OTHER)
+            return p;
+        other_systems();                       /* 成功就不回来 */
+        rq.var_failed = true;
+    }
 }
 
 /* ------------------------------------------------------------------ 2'''. boot_x 损坏时换槽（规格 8.7，P10） */
@@ -1012,6 +1134,7 @@ static bool g_bcab_dirty;              /* 8.7 标了不可启动：即使没扣 
 /* 选中的槽要启动 / 进执行端：g_slot 与 g_event */
 static void set_slot(const gk3_sel *s)
 {
+    g_slot_known = true;
     if (opt.force_slot >= 0) {
         g_slot = (unsigned)opt.force_slot;
         g_event = "forced";
@@ -1229,6 +1352,18 @@ static void step_misc(void)
         if (opt.force_slot < 0) {
             check_boot(copy, merge, &s);           /* 规格 8.7：可能换槽、标不可启动，或 fail-open / 复位 */
             set_slot(&s);
+            /* 两槽都不可启动 / 合并中不许换槽：只能进执行端。执行端不可用（或分派关着）时 Android 无法启动 ——
+             * 在按键菜单之前就 fail-open：fail-open 菜单有同样的项，还在上方说明原因（gk3.menupick 也用在它上面） */
+            if (s.kind == GK3_SEL_NOSLOT || s.kind == GK3_SEL_MERGING) {
+                const char *w = s.kind == GK3_SEL_NOSLOT ? "noslot" : "merging", *xe;
+                if (!opt.dispatch && !opt.action[0])
+                    fail_open("decision", "%s: %s; executor not used (dispatch off)", w,
+                              s.kind == GK3_SEL_NOSLOT ? "neither slot is bootable"
+                                                       : "active slot not bootable while a snapshot merge is in progress");
+                if ((xe = prepare_executor(w, g_slot)) != NULL)
+                    fail_open("decision", "%s: the executor (why=%s) is unavailable: %s", selk[s.kind], w, xe);
+                executor_drop();                   /* 只是看看能不能用：真正进哪个 why 由下面的分派定 */
+            }
         }
         gk3_memcpy(rec_save, g_rec, GK3_REC_SIZE);
         gk3_pick pick = g_menu ? menu_pick() : GK3_PICK_ANDROID;
@@ -1238,13 +1373,18 @@ static void step_misc(void)
             g_recovery = true;
             g_event = "menu-recovery";
             notable("menu: recovery -> boot_%c's recovery; BCB / tries / streak untouched", 'a' + g_slot);
+            gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
+            gk3_free_pages(m, GK3_MISC_READ_SIZE);
+            return;
+        case GK3_PICK_FOX:
+            use_fox();
+            notable("menu: third-party recovery -> %s with boot_%c's kernel; BCB / tries / streak untouched", FOX_INITRD,
+                    'a' + g_slot);
+            gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
             gk3_free_pages(m, GK3_MISC_READ_SIZE);
             return;
         case GK3_PICK_POWEROFF:
-            gk3_logf("menu: power off\n");
-            gk3_log_close(&g_log);
-            gk3_rt->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, NULL);
-            break;
+            power_off("menu: power off");
         default:
             break;
         }
@@ -1445,21 +1585,12 @@ static void step_cmdline(void)
     gk3_logf("cmdline(%llu): %s\n", (unsigned long long)n, out);
 }
 
-/* ------------------------------------------------------------------ main */
+/* ------------------------------------------------------------------ 5. 交接与 fail-open 菜单 */
 
-EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
+/* 按选好的（ex.why：执行端；g_fox：第三方 recovery；g_recovery：boot_x 里的 recovery；否则 Android）交接。
+ * 只有失败才回来 —— 那时 fail-open，换成新的原因。 */
+static void __attribute__((noreturn)) boot_selected(void)
 {
-    gk3efi_init(image, st);
-    T0 = gk3_ticks();
-    gk3_log_init(LOG_CAP);
-    gk3_lg.screen = false;      /* 模式定下来之前先不上屏幕（动作模式整个正常路径都不上） */
-    step_header();
-    /* 只读一次 PMIC 电平；只在动作模式的正常入口上弹菜单（观察模式、第三方 recovery、gk3.action 条目都是专用入口） */
-    g_menu = !opt.observe && !g_fox && !opt.action[0] &&
-             (opt.menupick >= 0 || gk3_keys_read(GK3_KEY_UP | GK3_KEY_DOWN) != 0);   /* 按住任一音量键 */
-    step_serial();
-    step_disk();
-    step_misc();
     gk3_bootimg *b = &boot.b;
     gk3_linux L = {
         .dtb_len = 0,
@@ -1477,12 +1608,11 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         gk3_logf("gk3boot: booting the executor (why=%s) with boot_%c's kernel via H2 (t=%llu ms)\n", ex.why,
                  'a' + boot.slot, MS());
         EFI_STATUS r = gk3_linux_boot(&L, pre_start, &stage);
-        /* BCB 可能已经清了；交接失败是入口内部错误 → fail-open 阶梯（§4.12） */
+        /* BCB 可能已经清了；交接失败是入口内部错误 */
         fail_open("handoff", "executor %s: %s", stage, gk3_efi_strerror(r));
     }
     step_boot();
-    /* 第三方 recovery：内核与 dtb 已经在这个 boot_x 里了，只把 initrd 换成 ESP 上那一份。
-     * 读失败就照常启动 boot_x 自带的内容（对第三方 recovery 来说那意味着起不来，所以至少留一条日志）。 */
+    /* 第三方 recovery：内核与 dtb 已经在这个 boot_x 里了，只把 initrd 换成 ESP 上那一份 */
     if (g_fox) {
         const char *fe = prepare_fox();
         if (fe)
@@ -1496,7 +1626,6 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     L.dtb = boot.img + b->dtb_off;
     L.dtb_len = b->dtb_size;
     L.cmdline = g_cmdline16;
-    /* 第三方 recovery：同一个 boot_x 的内核与 dtb，initrd 换成 ESP 上那一份 */
     if (g_fox) {
         L.initrd = fox.img;
         L.initrd_len = fox.len;
@@ -1509,5 +1638,125 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     EFI_STATUS r = gk3_linux_boot(&L, pre_start, &stage);
     /* 只有失败才回到这里 */
     fail_open("handoff", "%s: %s", stage, gk3_efi_strerror(r));
-    return EFI_SUCCESS;     /* 不可达 */
+}
+
+/* fail-open 菜单里选了"启动 Android"：重试 —— 冷复位，外层再走一遍（试启动已标失败时第一级改加载当前版本） */
+static void __attribute__((noreturn)) retry_android(void)
+{
+    gk3_logf("fail-open: start Android again: ResetSystem(EfiResetCold) t=%llu ms\n", MS());
+    gk3_log_close(&g_log);
+    gk3_rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
+    for (;;)
+        gk3_bs->Stall(1000000);
+}
+
+/* fail-open 菜单（规格 8.6 第 3、4 步）。gk3.menupick 给出且这是本次运行第一次要显示的菜单：不画，当作选了这一项，
+ * 它当时不可用就按"关机"处理（不在测试里反复复位）。恢复模式、刷机模式、第三方 Recovery 不写 misc（不碰 BCB、不扣
+ * tries、不计 boot_streak），再失败时回到 fail_open。没有 GOP：原因已在 ConOut 上，关掉看门狗、60 秒后关机。 */
+static void __attribute__((noreturn)) failopen_menu(const char *why)
+{
+    gk3_menu_req rq = {0, opt.touchmap, opt.menudebug, why, false};
+    for (;;) {
+        gk3_pick p = GK3_PICK_POWEROFF;
+        rq.items = menu_items();
+        if (opt.menupick >= 0 && !g_pick_used) {
+            g_pick_used = true;
+            p = (rq.items & GK3_PICK_BIT(opt.menupick)) ? (gk3_pick)opt.menupick : GK3_PICK_POWEROFF;
+            gk3_logf("fail-open: gk3.menupick=%s%s\n", gk3_pick_name((gk3_pick)opt.menupick),
+                     p == (gk3_pick)opt.menupick ? "" : " (not available: power off)");
+        } else {
+            gk3_menu_end e = gk3_menu_run(&rq, &p);
+            if (e == GK3_MENU_NO_GOP) {
+                gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
+                gk3_screenf("Android cannot be started. Powering off in 60 s\n");
+                gk3_bs->Stall(60 * 1000 * 1000);
+                power_off("fail-open without GOP");
+            }
+            if (e == GK3_MENU_IDLE)
+                power_off("fail-open: no input for 300 s");
+            gk3_bs->SetWatchdogTimer(WATCHDOG_SEC, WATCHDOG_CODE, 0, NULL);
+            gk3_logf("fail-open: picked %s\n", gk3_pick_name(p));
+        }
+        switch (p) {
+        case GK3_PICK_ANDROID:
+            retry_android();
+        case GK3_PICK_RECOVERY:
+            executor_drop();
+            g_fox = false;
+            g_recovery = true;
+            g_event = "menu-recovery";
+            boot_selected();
+        case GK3_PICK_FOX:
+            executor_drop();
+            use_fox();
+            boot_selected();
+        case GK3_PICK_FASTBOOT: {
+            const char *xe;
+            g_fox = g_recovery = false;
+            if ((xe = prepare_executor("fastboot", g_slot)) != NULL)
+                fail_open("executor", "%s", xe);
+            boot_selected();
+        }
+        case GK3_PICK_OTHER:
+            other_systems();                   /* 成功就不回来 */
+            rq.var_failed = true;
+            break;
+        case GK3_PICK_POWEROFF:
+        default:
+            power_off("fail-open: power off");
+        }
+    }
+}
+
+/* 开机菜单的触发（规格 8.2）：读键、计时、延时给 libgk3core 的 gk3_keys_menu */
+static unsigned keys_read(void *ctx, unsigned which)
+{
+    (void)ctx;
+    return gk3_keys_read(which);
+}
+static uint64_t keys_now(void *ctx)
+{
+    uint64_t hz = gk3_tick_hz();
+    (void)ctx;
+    return hz >= 1000 ? gk3_ticks() / (hz / 1000) : 0;
+}
+static void keys_sleep(void *ctx, unsigned ms)
+{
+    (void)ctx;
+    gk3_bs->Stall((UINTN)ms * 1000);
+}
+
+/* 只在动作模式的正常入口上弹菜单（观察模式、第三方 recovery、gk3.action 条目都是专用入口）；gk3.menupick 给出时直接
+ * 视为触发。电源键没按着时只读一次电源键、不等待。 */
+static bool menu_wanted(void)
+{
+    gk3_keys_io io = {keys_read, keys_now, keys_sleep, NULL};
+    gk3_keys_out o;
+    if (opt.observe || g_fox || opt.action[0])
+        return false;
+    if (opt.menupick >= 0) {
+        gk3_logf("menu: gk3.menupick=%s given -> menu\n", gk3_pick_name((gk3_pick)opt.menupick));
+        return true;
+    }
+    bool m = gk3_keys_menu(&io, &o);
+    gk3_logf("menu: keys power=%u up=%u down=%u -> %s (waited %u ms)\n", o.power, o.up, o.down, m ? "menu" : "boot",
+             o.waited_ms);
+    return m;
+}
+
+/* ------------------------------------------------------------------ main */
+
+EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
+{
+    gk3efi_init(image, st);
+    T0 = gk3_ticks();
+    gk3_log_init(LOG_CAP);
+    gk3_lg.screen = false;      /* 模式定下来之前先不上屏幕（动作模式整个正常路径都不上） */
+    step_header();
+    g_menu = menu_wanted();     /* 规格 8.2：step_header 之后、step_serial 之前 */
+    step_serial();
+    step_disk();
+    step_misc();
+    boot_selected();
+    return EFI_SUCCESS;         /* 不可达 */
 }

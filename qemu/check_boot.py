@@ -17,8 +17,8 @@ kind：
   linux     Debian 通用内核 + 测试 initramfs：/init 打出 /proc/cmdline、dtb 标记、initrd 标记后关机
   real      真 gaokun3 boot.img：它在 QEMU 里一行也不打（没有 PL011 驱动，zboot stub 也不出声），
             只能看 QEMU -d int 的记录里 CPU 有没有跑进内核虚拟地址；另核 cmdline 与实机逐字节
-  failopen  gk3boot 在 --stage 失败（规格 8.6）：写日志、原因上屏幕，最后由 gk3boot 关机；不写 OneShot、不复位，
-            之后什么也不启动
+  failopen  gk3boot 在 --stage 失败（规格 8.6）：写日志、原因上屏幕、显示 fail-open 菜单；gk3.menupick（--failopen-pick，
+            缺省 poweroff）当作在菜单里选的项。poweroff：由 gk3boot 关机，不写 OneShot、不复位，之后什么也不启动
 
 经第一级时 cmdline 的 androidboot.gk3boot.s1 / dir / trial / s1why 从期望的 LoadOptions（--load-options，缺省是
 manifest 里条目的 options）里的 gk3.s1 / gk3.ver / gk3.trial / gk3.s1why 推出。--entry 只给 v0.3.0 发布版的第二级用
@@ -135,6 +135,7 @@ def main():
     ap.add_argument("--streak", type=int, help="动作模式：期望的 androidboot.gk3boot.streak")
     ap.add_argument("--no-log", action="store_true", help="动作模式正常路径：这次启动 ESP 上没有新日志")
     ap.add_argument("--log-has", action="append", default=[], help="日志里必须有的行（正则，多次）")
+    ap.add_argument("--failopen-pick", default="poweroff", help="fail-open 菜单上 gk3.menupick 选的项（缺省 poweroff）")
     ap.add_argument("--load-options", help="期望的 load_options 行（缺省 = manifest 里条目的 options；经第一级时它在后面加了 gk3.s1* 等键）")
     ap.add_argument("--force-normal-boot", action="store_true",
                     help="cmdline最后多一项androidboot.force_normal_boot=1（boot_x是recovery-as-boot结构的正常启动）")
@@ -206,11 +207,13 @@ def main():
         print("串口输出：")
         p1 = pos(s, r"^!! FAIL-OPEN at %s" % re.escape(a.stage))
         ok(p1 >= 0, "屏幕上有 FAIL-OPEN（动作模式平时不上屏幕，fail-open 时上）")
-        ok(pos(s, r"Android cannot be started\. Powering off in 60 s") > p1 >= 0,
-           "原因之后：60 秒后关机（不冷复位、不返回外层）")
+        p2 = pos(s, r"^fail-open: gk3\.menupick=%s$" % re.escape(a.failopen_pick))
+        ok(p2 > p1 >= 0, "原因之后显示 fail-open 菜单：gk3.menupick=%s 当作选了这一项" % a.failopen_pick)
         ok(len(re.findall(r"^!! FAIL-OPEN at ", s, re.M)) == 1, "这次运行 gk3boot 只失败了一次（没有循环）")
-        ok(not re.search(r"GK3-INIT hello|GK3-FAKE-", s), "之后什么也没启动")
-        ok(re.search(r"^# qemu exit=0 ", s, re.M) is not None, "QEMU 是 gk3boot 关的机（不是超时，也不是被停下）")
+        if a.failopen_pick == "poweroff":
+            ok(pos(s, r"^gk3boot\.result=poweroff \(fail-open: power off\) ") > p2 >= 0, "菜单里选关机：由 gk3boot 关机")
+            ok(not re.search(r"GK3-INIT hello|GK3-FAKE-", s), "之后什么也没启动")
+            ok(re.search(r"^# qemu exit=0 ", s, re.M) is not None, "QEMU 是 gk3boot 关的机（不是超时，也不是被停下）")
         return
 
     # —— 交接路径 ——

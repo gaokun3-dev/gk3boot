@@ -91,6 +91,7 @@ int main(int argc, char **argv)
         {"gk3 记录", test_gk3rec},
         {"BCB 分派决定", test_dispatch},
         {"两级加载（版本块、登记、第一级）", test_s2},
+        {"开机菜单的触发", test_keys},
         {"boot.img", test_bootimg},
         {"cmdline", test_cmdline},
         {"SMBIOS序列号", test_smbios},

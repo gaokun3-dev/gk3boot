@@ -1,6 +1,9 @@
-/* gk3boot 的启动菜单，见 menu.h。画面用 GOP Blt 自己画（字形来自 GNU Unifont，构建时由 mkfont.py 只挑用到的字），
- * 输入是 ConIn 的按键（音量键移动、电源键 / 回车确认）加固件的触摸（AbsolutePointer，点哪项选哪项）。 */
+/* gk3boot 的启动菜单，见 menu.h。画面用 GOP Blt 自己画（字形来自 GNU Unifont，构建时由 mkfont.py 只挑用到的字：
+ * 菜单上显示的中文都要写在本文件的字符串里），输入是 ConIn 的按键（音量键移动、电源键 / 回车确认）加固件的触摸
+ * （AbsolutePointer，点哪项选哪项）。 */
 #include "menu.h"
+
+#include "gk3keys.h"
 
 typedef struct {
     uint32_t cp;
@@ -9,21 +12,27 @@ typedef struct {
 } gk3_glyph;
 #include "font_gen.h"
 
-/* —— 菜单文字（mkfont.py 从这里的字符串里挑字形）—— */
+/* —— 菜单文字（mkfont.py 从这里的字符串里挑字形；规格 8.3、8.5、8.6 的建议文字，待用户上机确认）—— */
 static const char *const kLabel[GK3_PICK_COUNT][2] = {
     [GK3_PICK_ANDROID] = {"启动 Android", "Start Android"},
     [GK3_PICK_RECOVERY] = {"恢复模式", "Recovery"},
     [GK3_PICK_FASTBOOT] = {"刷机模式", "Fastboot"},
+    [GK3_PICK_FOX] = {"第三方 Recovery", "Third-party recovery"},
+    [GK3_PICK_OTHER] = {"其他系统", "Other systems"},
     [GK3_PICK_POWEROFF] = {"关机", "Power off"},
 };
 static const char kTitle[] = "启动菜单";
 static const char kTitleEn[] = "Boot menu";
+static const char kFailTitle[] = "无法启动 Android";
+static const char kFailTitleEn[] = "Android cannot be started";
 static const char kHint[] = "音量键选择，电源键确认，也可以直接点选";
 static const char kHintEn[] = "Volume keys to move, power key to select, or tap an option";
+static const char kVarFail[] = "无法设置启动管理器变量";
+static const char kVarFailEn[] = "Cannot set the boot manager variable";
 
 const char *gk3_pick_name(gk3_pick p)
 {
-    static const char *const n[GK3_PICK_COUNT] = {"android", "recovery", "fastboot", "poweroff"};
+    static const char *const n[GK3_PICK_COUNT] = {"android", "recovery", "fastboot", "fox", "other", "poweroff"};
     return (unsigned)p < GK3_PICK_COUNT ? n[p] : "?";
 }
 
@@ -95,6 +104,7 @@ static unsigned W, H, U;       /* 屏幕宽高；U = H / 100，布局的单位 *
 #define C_SEL 0x2f6fde
 #define C_TEXT 0xffffff
 #define C_DIM 0xa0a8b4
+#define C_WARN 0xffb020
 
 static EFI_GRAPHICS_OUTPUT_BLT_PIXEL px(uint32_t rgb)
 {
@@ -181,14 +191,50 @@ static void text_center(unsigned y, const char *s, unsigned scale, uint32_t fg)
     text(w < W ? (W - w) / 2 : 0, y, s, scale, fg, C_BG);
 }
 
-/* —— 布局：标题、提示，下面一列等宽的按钮 —— */
+/* —— 布局：标题、提示（或 fail-open 的原因、写变量失败的提示），下面一列等宽的按钮 —— */
 static gk3_pick g_item[GK3_PICK_COUNT];
 static unsigned g_n;
+static const gk3_menu_req *g_req;
+static unsigned g_top;             /* 第一行按钮的 y：文字多时往下挪 */
+
+#define REASON_LINES 4
+#define REASON_COLS 160
+static char g_reason[REASON_LINES][REASON_COLS + 4];
+static unsigned g_nreason;
 
 static unsigned row_x(void) { return W / 5; }
 static unsigned row_w(void) { return W - 2 * row_x(); }
 static unsigned row_h(void) { return 9 * U; }
-static unsigned row_y(unsigned i) { return 26 * U + i * 11 * U; }
+static unsigned row_y(unsigned i) { return g_top + i * 11 * U; }
+
+/* 原因按屏宽折行（scale 2 的半角字 16 点宽，左右各留 4U），尽量在空格处断，最多 REASON_LINES 行，放不下的末尾加 "..." */
+static void wrap_reason(const char *s)
+{
+    unsigned cols = W > 8 * U + 16 * 8 ? (W - 8 * U) / 16 : 8;
+    if (cols > REASON_COLS)
+        cols = REASON_COLS;
+    g_nreason = 0;
+    while (*s && g_nreason < REASON_LINES) {
+        size_t n = gk3_strlen(s), take = n > cols ? cols : n;
+        if (n > cols)
+            for (size_t k = cols; k > cols / 2; k--)
+                if (s[k] == ' ') {
+                    take = k;
+                    break;
+                }
+        char *o = g_reason[g_nreason++];
+        for (size_t k = 0; k < take; k++)
+            o[k] = (s[k] >= 0x20 && s[k] < 0x7f) ? s[k] : '?';
+        o[take] = 0;
+        s += take;
+        while (*s == ' ')
+            s++;
+        if (*s && g_nreason == REASON_LINES) {     /* 还有放不下的：最后一行以 "..." 结尾 */
+            size_t k = take + 3 <= cols ? take : cols - 3;
+            o[k] = '.', o[k + 1] = '.', o[k + 2] = '.', o[k + 3] = 0;
+        }
+    }
+}
 
 static void draw_row(unsigned i, bool sel)
 {
@@ -202,12 +248,26 @@ static void draw_row(unsigned i, bool sel)
 
 static void draw_all(unsigned sel)
 {
+    const char *t = g_req->reason ? kFailTitle : kTitle, *te = g_req->reason ? kFailTitleEn : kTitleEn;
+    unsigned y = 14 * U;
     fill(0, 0, W, H, C_BG);
-    unsigned tw = text_w(kTitle, 4) + 3 * U + text_w(kTitleEn, 3), tx = (W - tw) / 2;
-    text(tx, 6 * U, kTitle, 4, C_TEXT, C_BG);
-    text(tx + text_w(kTitle, 4) + 3 * U, 6 * U + 16, kTitleEn, 3, C_DIM, C_BG);
-    text_center(14 * U, kHint, 2, C_DIM);
-    text_center(14 * U + 44, kHintEn, 2, C_DIM);
+    unsigned tw = text_w(t, 4) + 3 * U + text_w(te, 3), tx = tw < W ? (W - tw) / 2 : 0;
+    text(tx, 6 * U, t, 4, C_TEXT, C_BG);
+    text(tx + text_w(t, 4) + 3 * U, 6 * U + 16, te, 3, C_DIM, C_BG);
+    if (g_req->var_failed) {
+        text_center(y, kVarFail, 2, C_WARN);
+        text_center(y + 44, kVarFailEn, 2, C_WARN);
+        y += 88;
+    }
+    if (g_req->reason) {
+        for (unsigned i = 0; i < g_nreason; i++, y += 36)
+            text(4 * U, y, g_reason[i], 2, C_WARN, C_BG);
+    } else if (!g_req->var_failed) {
+        text_center(y, kHint, 2, C_DIM);
+        text_center(y + 44, kHintEn, 2, C_DIM);
+        y += 88;
+    }
+    g_top = y + 2 * U > 26 * U ? y + 2 * U : 26 * U;
     for (unsigned i = 0; i < g_n; i++)
         draw_row(i, i == sel);
 }
@@ -240,32 +300,53 @@ static bool touch_map(const abs_mode *m, const abs_state *s, unsigned map, unsig
 
 #define SCAN_POWER 0x0102      /* 本机电源键短按（ButtonsDxe 报的是 SCAN_SUSPEND） */
 
-gk3_pick gk3_menu_run(unsigned items, unsigned map, bool debug)
+gk3_menu_end gk3_menu_run(const gk3_menu_req *req, gk3_pick *out)
 {
     if (EFI_ERROR(gk3_bs->LocateProtocol((EFI_GUID *)&gk3_guid_gop, NULL, (void **)&g_gop)) || !g_gop ||
         !g_gop->Mode || !g_gop->Mode->Info) {
-        gk3_logf("menu: no GOP, booting Android\n");
-        return GK3_PICK_ANDROID;
+        gk3_logf("menu: no GOP\n");
+        return GK3_MENU_NO_GOP;
     }
     W = g_gop->Mode->Info->HorizontalResolution;
     H = g_gop->Mode->Info->VerticalResolution;
     U = H / 100;
+    g_req = req;
     g_n = 0;
     for (unsigned p = 0; p < GK3_PICK_COUNT; p++)
-        if (items & GK3_PICK_BIT(p))
+        if (req->items & GK3_PICK_BIT(p))
             g_item[g_n++] = (gk3_pick)p;
+    if (!g_n)
+        g_item[g_n++] = GK3_PICK_POWEROFF;
+    if (req->reason)
+        wrap_reason(req->reason);
     unsigned sel = 0;
+    /* 1. 画出菜单，关掉看门狗（等人选，多久都行） */
     draw_all(sel);
-    /* 唤起菜单时按着的那个音量键可能已经在 ConIn 里排了一个按下事件，别让它挪走选中项 */
-    gk3_st->ConIn->Reset(gk3_st->ConIn, FALSE);
+    gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
+    /* 2. 启动触摸（约 0.6 s，与下面等按键松开重叠） */
     abs_pointer *ap = touch_open();
+    /* 3. 等三个键都松开：调出菜单时按着的键不能直接当作确认。最多 10 秒，之后照样继续（按住不放的键不会再产生按下事件） */
+    unsigned held = 0, i;
+    for (i = 0; i < 1000 && (held = gk3_keys_read(GK3_KEY_POWER | GK3_KEY_UP | GK3_KEY_DOWN)) != 0; i++)
+        gk3_bs->Stall(10000);
+    gk3_logf("menu: keys released after %u ms%s\n", i * 10, held ? " (still held at 10 s, continuing)" : "");
+    /* 4. 清空 ConIn：按着键时排进来的按下事件不算 */
+    EFI_INPUT_KEY k;
+    while (gk3_st->ConIn->ReadKeyStroke(gk3_st->ConIn, &k) == EFI_SUCCESS)
+        ;
+    gk3_st->ConIn->Reset(gk3_st->ConIn, FALSE);
+    /* 5. 触摸的基准：之前按着的触点不算点击 */
     abs_state last = {0};
+    if (ap && ap->get_state(ap, &last) != EFI_SUCCESS)
+        gk3_memset(&last, 0, sizeof(last));
     int pressed = -1;
+    /* 6. 接受输入；7. 从这里起计无输入时间，GK3_MENU_IDLE_SEC 秒没有按键或触摸就清屏返回（调用方关机） */
+    uint64_t idle0 = gk3_ticks();
     for (;;) {
-        EFI_INPUT_KEY k;
         int pick = -1;
         if (gk3_st->ConIn->ReadKeyStroke(gk3_st->ConIn, &k) == EFI_SUCCESS) {
             unsigned to = sel;
+            idle0 = gk3_ticks();
             if (k.ScanCode == SCAN_UP)
                 to = (sel + g_n - 1) % g_n;
             else if (k.ScanCode == SCAN_DOWN)
@@ -282,12 +363,13 @@ gk3_pick gk3_menu_run(unsigned items, unsigned map, bool debug)
         if (ap && ap->get_state(ap, &s) == EFI_SUCCESS &&
             (s.x != last.x || s.y != last.y || s.buttons != last.buttons)) {
             unsigned sx = 0, sy = 0;
-            bool down = s.buttons & 1, on = touch_map(ap->mode, &s, map, &sx, &sy);
+            bool down = s.buttons & 1, on = touch_map(ap->mode, &s, req->touch_map, &sx, &sy);
             int r = on ? row_at(sx, sy) : -1;
-            if (debug) {
+            idle0 = gk3_ticks();
+            if (req->debug) {
                 char b[96];
                 gk3_snprintf(b, sizeof(b), "touch raw %llu,%llu btn 0x%x -> %u,%u  map %u      ",
-                             (unsigned long long)s.x, (unsigned long long)s.y, s.buttons, sx, sy, map);
+                             (unsigned long long)s.x, (unsigned long long)s.y, s.buttons, sx, sy, req->touch_map);
                 text(2 * U, H - 5 * U, b, 2, C_DIM, C_BG);
             }
             if (down) {
@@ -308,7 +390,13 @@ gk3_pick gk3_menu_run(unsigned items, unsigned map, bool debug)
         if (pick >= 0) {
             fill(0, 0, W, H, 0);
             gk3_logf("menu: picked %s\n", gk3_pick_name(g_item[pick]));
-            return g_item[pick];
+            *out = g_item[pick];
+            return GK3_MENU_PICKED;
+        }
+        if (gk3_us_since(idle0) >= (uint64_t)GK3_MENU_IDLE_SEC * 1000000u) {
+            fill(0, 0, W, H, 0);
+            gk3_logf("menu: no input for %u s\n", GK3_MENU_IDLE_SEC);
+            return GK3_MENU_IDLE;
         }
         gk3_bs->Stall(10000);
     }
