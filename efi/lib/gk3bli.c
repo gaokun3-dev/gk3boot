@@ -1,5 +1,4 @@
-/* gk3bli：Boot Loader Interface 变量与文件设备路径（见 gk3bli.h）。从第二级的 loader_var_set 与
- * chain_windows 抽出来，第一级用同一套写法。 */
+/* gk3bli：Boot Loader Interface 变量与文件设备路径（见 gk3bli.h），第一级与第二级共用同一套写法。 */
 #include "gk3bli.h"
 
 EFI_STATUS gk3_bli_set(const CHAR16 *name, const char *val)

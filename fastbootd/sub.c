@@ -187,8 +187,9 @@ int fb_sub_loader_menu(const char *efivars)
 
 /* 关机之前（/init 的菜单关机、fastboot 关机、空闲关机）：第二级交给执行端之前把 LoaderEntryOneShot 预置成外层这次开机的
  * LoaderEntrySelected（P6），从执行端重启才会回到同一个条目。关机时它若还在，下一次按电源键外层就直接启动这个条目，
- * 而不是它的默认项。规则同 HAL 的正常关机（规格 9.2）：两者的数据（UTF-16LE）逐字节相同才删，否则是别人写的，不动。
- * stdout 只打一行（/init 只记进日志）。 */
+ * 而不是它的默认项。两者的数据（UTF-16LE）逐字节相同才删，否则是别人写的，不动。与 HAL 不同：HAL 在开机完成时删
+ * （device boot_control/Bli.cpp 的 BliDropOneShotIfSelf），下一次重启仍须交给 gk3boot（BCB 待执行、新槽验证中等）
+ * 时保留；这里不看 BCB 与槽的状态。stdout 只打一行（/init 只记进日志）。 */
 int fb_sub_clear_oneshot(const char *efivars)
 {
     uint8_t sel[2 * 256], one[2 * 256];
@@ -197,7 +198,7 @@ int fb_sub_clear_oneshot(const char *efivars)
     int r;
 
     /* 在关机路径上运行（/init 的 do_poweroff），空闲关机本来就是为了无人看管时不耗尽电池。5 秒后 SIGALRM 的缺省动作结束
-     * 本进程，/init 记下 rc=142 后照常关机（同 HAL 关机时的 alarm(5)，device boot_control/Bli.cpp:310）。它只在可中断的
+     * 本进程，/init 记下 rc=142 后照常关机（同 HAL 关机钩子 Bli.cpp ShutdownMain 的 alarm(5)）。它只在可中断的
      * 等待中（例如等 efivarfs 的锁）或返回用户态时生效：uefisecapp 自身路径上的等待都不可中断，它的调用本身卡住时这样
      * 救不了，靠 /init 最多等 6 秒就照常关机；慢的调用做完之后才被结束时，变量可能已删（/init 因此对 142 不记
      * not cleared） */

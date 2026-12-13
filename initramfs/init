@@ -402,8 +402,8 @@ do_poweroff() {
     screen_msg "Powering off" "$1"
     fbd_stop
     # 第二级交给执行端之前把 LoaderEntryOneShot 预置成这个条目（P6），从这里重启才回到它；关机时撤销，否则下一次按
-    # 电源键外层直接启动这个条目，而不是它的默认项（同 HAL 的正常关机，规格 9.2）。只在 OneShot 等于
-    # LoaderEntrySelected 时删；失败只记日志，照常关机
+    # 电源键外层直接启动这个条目，而不是它的默认项。只在 OneShot 等于 LoaderEntrySelected 时删（不看 BCB 与槽的状态，
+    # 规则与 HAL 不同，见 gk3-fastbootd 的 sub.c）；失败只记日志，照常关机
     if [ "$EFIVARS_OK" != 1 ]; then
         log "oneshot: efivarfs is not mounted - LoaderEntryOneShot not checked"
     elif [ ! -x "$FBD" ]; then
