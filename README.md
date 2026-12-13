@@ -253,7 +253,7 @@ id=<16位小写十六进制，不为全0>
 | `gk3.s1abi` | `1` | 以后扩展接口时据此判断 |
 | `gk3.ver` | 加载的版本目录名 | 与编译进来的版本不同时记一条日志、照常运行；传给Android `androidboot.gk3boot.dir` |
 | `gk3.trial` | `0` / `1` | `1`=这次是试启动版本（§4.5） |
-| `gk3.s1why` | 只在这次不是按记录直接加载时出现。逗号分隔，按固定顺序（`gk3_s1why_format`的位序，与发生先后无关）：`trial_missing`、`trial_exhausted`、`trial_nowrite`、`trial_load`、`trial_returned`、`no_cur`、`cur_load`、`cur_returned`、`pointer`、`scan` | 记`s2_fallback`事件（§3.5）；原样传给Android `androidboot.gk3boot.s1why`。不认识的项跳过、其余照用（以后的第一级可以新增原因）；空串或有空项时整个忽略 |
+| `gk3.s1why` | 只在这次不是按记录直接加载时出现。逗号分隔，按固定顺序（`gk3_s1why_format`的位序，与发生先后无关）：`trial_missing`、`trial_exhausted`、`trial_nowrite`、`trial_load`、`trial_returned`、`no_cur`、`cur_load`、`cur_returned`、`pointer`、`scan` | 记`s2_fallback`事件（§3.5）；原样传给Android `androidboot.gk3boot.s1why`。不认识的项跳过、其余照用（以后的第一级可以新增原因）；空串、有空项或有`[a-z0-9_]`之外的字节时整个忽略（原文要原样进cmdline） |
 
 这是冻结的接口：以后的第一级必须能加载旧第二级，旧第一级也必须能加载新第二级。第二级没有收到`gk3.s1`时按"不经第一级"处理，其余几个键一并不认。
 
@@ -494,7 +494,7 @@ HAL经已挂载的`efivarfs`读写BLI变量；ROM里的`ro.boot.gk3boot.*`来自
 ### 8.1 宿主单元测试
 
 ```bash
-# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 902条断言，含按键判定、第二级版本块与第一级的决定）
+# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 907条断言，含按键判定、第二级版本块与第一级的决定）
 make check
 
 # gk3-misc init与子命令的独立校验

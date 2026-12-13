@@ -613,9 +613,11 @@ static void t_opts(void)
     CHECK(gk3_s1why_parse("future_a,scan,future_b", &w) == GK3_OK && w == GK3_S1W_SCAN, "不认识的项在两头");
     w = 0x5a5a;
     CHECK(gk3_s1why_parse("foo", &w) == GK3_OK && w == 0, "只有不认识的项：0");
-    CHECK(gk3_s1why_parse("Scan", &w) == GK3_OK && w == 0, "名字分大小写：Scan 不是 scan");
+    CHECK(gk3_s1why_parse("new_reason2", &w) == GK3_OK && w == 0, "不认识的项可以有数字");
     {
-        static const char *const bad[] = {"", ",", "scan,", ",scan", "scan,,pointer", "foo,", ",foo", "foo,,scan"};
+        /* 后五项：不认识的项也只许 [a-z0-9_]，原文要原样进 Android 的 cmdline */
+        static const char *const bad[] = {"", ",", "scan,", ",scan", "scan,,pointer", "foo,", ",foo", "foo,,scan",
+                                          "scan,a!b", "scan,a\"b", "pointer,future?", "Scan", "scan,x y"};
         for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
             w = 0x5a5a;
             CHECK(gk3_s1why_parse(bad[i], &w) == GK3_EINVAL && w == 0, "反例 \"%s\"", bad[i]);
