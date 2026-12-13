@@ -81,6 +81,8 @@
 #                    交接之前 LoaderEntryOneShot = LoaderEntrySelected（gk3-s1test.conf，规格 P6）
 #   menu-fastboot    版本目录里的 fastboot.img 换成测试 initramfs，选刷机模式 → 执行端（boot_a 的内核 + 它，执行端的 cmdline）；
 #                    预置 OneShot 同上；misc 不变
+#   menu-fastboot-bad 版本目录里的 fastboot.img 不是 gzip，选刷机模式 → 准备执行端失败 → fail-open（不改启动 Android）→
+#                    串口敲"上、回车"选关机；misc 不变
 #   menu-fox         EFI/gk3recovery/ramdisk.img 在，选第三方 Recovery → boot_a 的内核 + 这一份 initrd；misc 不变；预置 OneShot
 #   menu-fox-absent  没有 ramdisk.img，选第三方 Recovery → 不可用，按"启动 Android"处理
 #   failopen-menu    两个 boot_x 都损坏（内容错误）、没有执行端 → fail-open 菜单（menupick=poweroff）→ 关机，不复位、
@@ -152,7 +154,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           action-normal action-tries bcb-present vab-merging bcb-dispatch migrate exec-missing hint-last-slot
           boot-corrupt-switch boot-ioerr boot-corrupt-trial boot-corrupt-trial-default
           rab-normal rab-recovery
-          menu-poweroff menu-other menu-recovery menu-fastboot menu-fox menu-fox-absent failopen-menu failopen-trial
+          menu-poweroff menu-other menu-recovery menu-fastboot menu-fastboot-bad menu-fox menu-fox-absent failopen-menu failopen-trial
           failopen-keys failopen-handoff
           s1-cur s1-options s1-trial-ok s1-trial-action s1-trial-repeat s1-trial-same s1-trial-return s1-trial-reset
           s1-trial-missing s1-trial-nowrite s1-nowrite-failed s1-failed-adopt s1-norecord-pointer s1-norecord-scan
@@ -1042,6 +1044,34 @@ EOF
             t "QEMU 跑完（测试 initramfs 关机）而不是超时" grep -q '^# qemu exit=0' "$d/serial-1.log" || r=1
             vis "$d" LoaderEntryOneShot gk3-s1test.conf || r=1
             # 菜单里选的刷机模式：不碰 BCB、不扣 tries、不计 boot_streak，记录原样写回
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    menu-fastboot-bad)
+        say "menu-fastboot-bad：版本目录里的 fastboot.img 不是 gzip，menupick=fastboot → fail-open（不启动 Android）→ 串口按键选关机"
+        { printf 'not a gzip cpio'; head -c 4096 /dev/zero; } > "$P/fastboot-bad.img"
+        s1fresh "$d" "gk3.menupick=fastboot" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --fastboot-img "$P/fastboot-bad.img" && {
+            r=0
+            # menupick 用在了按键菜单上，fail-open 菜单会画出来。按键菜单的 "menu: items" 不上串口（动作模式），串口上
+            # 这一行只出现在 fail-open 菜单之前：敲键的时机同 failopen-keys
+            Q=(--inject-on "menu: items " --inject $'\e[A\r' --inject-delay 5 --timeout 120)
+            s1_run "$s" "$d" 1 || r=1
+            t "ESP 日志：menupick=fastboot → 准备执行端失败 → fail-open → 选关机，依次出现" python3 - "$d/log-1.txt" <<'EOF2'
+import re, sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+def at(p):
+    return next(i for i, x in enumerate(L) if re.match(p, x))
+a = at(r"^menu: gk3\.menupick=fastboot$")
+b = at(r"^!! FAIL-OPEN at executor: .*fastboot\.img: not a gzip cpio ")
+c = at(r"^fail-open: picked poweroff$")
+d = at(r"^gk3boot\.result=poweroff \(fail-open: power off\) ")
+assert a < b < c < d, (a, b, c, d)
+assert not [x for x in L if "booting Android instead" in x]
+EOF2
+            [ $? = 0 ] || r=1
+            t "QEMU 是 gk3boot 关的机（不是超时）" grep -q '^# qemu exit=0 ' "$d/serial-1.txt" || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     menu-fox|menu-fox-absent)

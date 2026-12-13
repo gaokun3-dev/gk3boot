@@ -24,7 +24,8 @@
  *       ramdisk是旧结构或认不出来时照旧：不加这个参数，recovery类请求进执行端；
  *     - 执行端（S7c）：同一个 boot_x 里的 zboot 内核 + 本目录的 fastboot.img 作 initrd（同一套 H2 交接），
  *       cmdline 由 gk3_cmdline_fastboot 拼。执行端缺失 / 读不出 / 内核读不出 ⇒ 记日志、照常启动 Android（不消费 BCB；
- *       recovery_loop例外：入口清掉BCB、记事件，免得每次开机都走到这里）；两槽都不可启动、合并中时执行端不可用 ⇒ fail-open；
+ *       recovery_loop例外：入口清掉BCB、记事件，免得每次开机都走到这里）；两槽都不可启动、合并中时执行端不可用，或用户
+ *       自己选了执行端（启动菜单的刷机模式、gk3.action 专用条目）⇒ fail-open；
  *       进执行端那一次不扣 tries、不加 boot_streak；bootloader / fastboot / recovery 类 BCB 进之前清掉，wipe 类留给执行端；
  *     - ESP 日志只在异常时写（正常路径对 ESP 零写入，§4.12），屏幕上也不打字（§4.3.1）。
  *
@@ -1518,6 +1519,10 @@ static void step_misc(void)
             gk3_memcpy(g_rec, rec_save, GK3_REC_SIZE);
             if (s.kind == GK3_SEL_NOSLOT || s.kind == GK3_SEL_MERGING)
                 fail_open("decision", "%s: the executor (why=%s) is unavailable: %s", selk[s.kind], why, err);
+            /* 用户自己选的（启动菜单的刷机模式、gk3.action 专用条目）：改启动 Android 就违背了这个选择。BCB 与 bootloop
+             * 不在此列：BCB 不消费，fail-open 会在每次开机重现 */
+            if (pick == GK3_PICK_FASTBOOT || opt.action[0])
+                fail_open("executor", "%s", err);
             if (dp.action == GK3_DISP_RECOVERY_LOOP) {
                 /* 截止之后不再交给recovery：留着BCB只会每次开机都走到这里，init也不会覆盖已有的命令
                  * （adb reboot recovery因此失效）。同wipe上限：入口自己清、记事件、计数作废、照常启动 */
