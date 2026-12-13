@@ -300,7 +300,7 @@ id=<16位小写十六进制，不为全0>
 | `gk3.dispatch` | `0` / `1` | BCB分派与异常进执行端的开关，缺省`1`（编译期`DISPATCH_DEFAULT`）；`0`只用于调试 |
 | `gk3.slot` | `a` / `b` | 强制启动这一槽（调试用）；动作模式下不扣`tries`、不跳转`noslot`/`merging`/`bootloop`，仍更新GK3记录并写ESP日志 |
 | `gk3.hint` | `a` / `b` | BCAB无效时启动的槽；缺省取记录里的`last_slot`，再没有就是`_a` |
-| `gk3.action` | `fastboot` / `menu` | 直接进执行端（`why=fastboot`/`menu`），不看分派开关、不碰BCB；带它的条目是专用条目（§5.7） |
+| `gk3.action` | `fastboot` / `menu` | 直接进执行端（`why=fastboot`/`menu`），不看分派开关、不碰BCB；执行端不可用时fail-open；带它的条目是专用条目（§5.7） |
 | `gk3.fbtcp` | `0` / `1` | 原样传给执行端，打开TCP 5554（开发用，不认证） |
 | `gk3.initrd` | ESP上的路径 | 第三方Recovery：用这一份initrd、`boot_x`的内核启动（§5.8），带它的条目是专用条目；与`gk3.action`同时给出时判非法 |
 | `gk3.touchmap` | `0`–`7` | 启动菜单的触摸坐标映射，缺省`0` |
@@ -324,7 +324,7 @@ id=<16位小写十六进制，不为全0>
    - `boot-quiescent`或未知的非空命令：清空BCB并记`bcb_dropped`，正常启动Android。
    - **首跑迁移（`gk3_rec_migrate`）**：分派开着而GK3记录没有`migrated`位时，`misc`里的历史BCB只清空、不执行，置`migrated`位并记`migrated`事件（清掉的BCB另记`bcb_dropped`），防止升级之前遗留的`--wipe_data`在升级后意外触发擦除。
    - 分派关着时只记录看到的BCB（`bcb_ignored`，同一份只记一次），不消费。
-5. **进执行端的其他情形**：两槽都不可启动（`why=noslot`）、合并中不许换槽（`why=merging`）、已确认的槽连续`GK3_BOOTLOOP_THRESHOLD`次没有开机完成（`why=bootloop`）。执行端缺失或读不出时记日志、照常启动Android，不消费BCB；`noslot`、`merging`时Android也无法启动，fail-open。进执行端的那一次不扣`tries`、不加`boot_streak`。
+5. **进执行端的其他情形**：两槽都不可启动（`why=noslot`）、合并中不许换槽（`why=merging`）、已确认的槽连续`GK3_BOOTLOOP_THRESHOLD`次没有开机完成（`why=bootloop`）。执行端缺失或读不出时记日志、照常启动Android，不消费BCB；`noslot`、`merging`时Android也无法启动，fail-open。用户自己选的执行端（启动菜单的刷机模式、`gk3.action`专用条目）不可用时同样fail-open，不改启动Android；BCB与`bootloop`不在此列：BCB不消费，fail-open会在每次开机重现。进执行端的那一次不扣`tries`、不加`boot_streak`。
 6. **`boot_x`是否带recovery（`gk3_ramdisk_scan`）**：ROM以`BOARD_USES_RECOVERY_AS_BOOT`构建时，`boot_x`的ramdisk就是recovery的ramdisk，正常启动用的文件位于其中的`first_stage_ramdisk/`。first stage init只在cmdline带`androidboot.force_normal_boot=1`时切入该目录启动Android，否则进入recovery；旧结构的ramdisk没有这个目录，带上该参数反而无法启动。按AOSP的约定，`boot_x`自身的cmdline不含这个参数，由引导程序决定是否添加。第二级因此解压ramdisk、查看文件名：
    - 正常启动只看`first_stage_ramdisk/`，有则追加该参数（与first stage init的判据相同）。
    - recovery类请求还要求根目录下有`system/bin/recovery`，两者都有才交给recovery，否则照旧进执行端。
@@ -363,7 +363,7 @@ id=<16位小写十六进制，不为全0>
 |---|---|---|
 | 启动 Android / Start Android | 总是 | 照常往下走（选槽、扣`tries`、写记录、交接） |
 | 恢复模式 / Recovery | 选中槽的`boot_x`可用，且ramdisk同时有`first_stage_ramdisk/`与`system/bin/recovery` | 启动`boot_x`里的recovery；不碰BCB、不扣`tries`、不计`boot_streak` |
-| 刷机模式 / Fastboot | 本版本目录有`fastboot.img`，且至少一个槽的`boot_x`可用 | `why=fastboot`进执行端 |
+| 刷机模式 / Fastboot | 本版本目录有`fastboot.img`，且至少一个槽的`boot_x`可用 | `why=fastboot`进执行端；`fastboot.img`读不出、不是gzip或两槽的内核都读不出时fail-open（§5.6） |
 | 第三方 Recovery / Third-party recovery | `EFI/gk3recovery/ramdisk.img`存在，且选中槽的`boot_x`可用 | 等同`gk3.initrd=EFI/gk3recovery/ramdisk.img`（§5.8） |
 | 其他系统 / Other systems | 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`） | 写`LoaderConfigTimeoutOneShot=menu-force`（`NV|BS|RT`，UCS-2加结尾NUL，写后读回）后冷复位，外层显示菜单、不倒计时；写不进去时留在菜单里，上方显示"无法设置启动管理器变量" |
 | 关机 / Power off | 总是 | 这次运行预置过`LoaderEntryOneShot`且它仍是写下的值时先删除（§5.7），然后`ResetSystem(EfiResetShutdown)` |
