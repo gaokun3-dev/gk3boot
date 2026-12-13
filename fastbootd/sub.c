@@ -3,10 +3,10 @@
  *   --wipe-data            恢复出厂。自己判"免二次确认"：成立就擦 → 0；不成立 → 3（/init 显示确认页）
  *   --wipe-data --confirm  用户已在确认页确认：照擦 → 0
  *   --clear-bcb            只清 BCB → 0
- *   --loader-menu          "Other systems"：写 LoaderConfigTimeoutOneShot=menu-force（规格 8.11）→ 0；写不进去 → 5。
- *                          不碰盘（也不找目标盘）
+ *   --loader-menu          "Other systems"：写 LoaderConfigTimeoutOneShot=menu-force（规格 8.11）→ 0；写不进去 → 5；
+ *                          5 秒内没做完 → 被 SIGALRM 结束（142）。不碰盘（也不找目标盘）
  *   --clear-oneshot        关机之前：LoaderEntryOneShot 等于 LoaderEntrySelected 时删除（规格 9.2）→ 0；不需要删也是 0；
- *                          读不了或删不掉 → 5。不碰盘
+ *                          读不了或删不掉 → 5；5 秒内没做完 → 142。不碰盘
  * 两种 --wipe-data 都先过守卫（合并中 / 更新待验证 → 4）；没有目标盘、读写出错 → 5。
  * stdout 只打一两行英文（/init 原样显示在界面上）；过程照常进日志（stderr → /run/gk3/fastbootd.log）。
  *
@@ -173,6 +173,9 @@ int fb_sub_clear_bcb(void)
 int fb_sub_loader_menu(const char *efivars)
 {
     char err[400];
+    /* 同 --clear-oneshot 的 5 秒限时：写变量卡在可中断的等待里时由 SIGALRM 结束（退出码 142），/init 按失败处理、回到
+     * 主菜单，而不是一直停在 "Setting the boot manager variable..." */
+    alarm(5);
     if (fb_efivar_set_str(efivars, "LoaderConfigTimeoutOneShot", "menu-force", err, sizeof(err))) {
         fb_log("--loader-menu: %s", err);
         printf("Cannot set the boot manager variable: %s\n", err);
@@ -196,7 +199,8 @@ int fb_sub_clear_oneshot(const char *efivars)
     /* 在关机路径上运行（/init 的 do_poweroff），空闲关机本来就是为了无人看管时不耗尽电池。5 秒后 SIGALRM 的缺省动作结束
      * 本进程，/init 记下 rc=142 后照常关机（同 HAL 关机时的 alarm(5)，device boot_control/Bli.cpp:310）。它只在可中断的
      * 等待中（例如等 efivarfs 的锁）或返回用户态时生效：uefisecapp 自身路径上的等待都不可中断，它的调用本身卡住时这样
-     * 救不了，/init 会一直等；慢的调用做完之后才被结束时，变量可能已删（/init 因此对 142 不记 not cleared） */
+     * 救不了，靠 /init 最多等 6 秒就照常关机；慢的调用做完之后才被结束时，变量可能已删（/init 因此对 142 不记
+     * not cleared） */
     alarm(5);
     if ((r = fb_efivar_get(efivars, "LoaderEntryOneShot", one, sizeof(one), &one_len, err, sizeof(err))) <= 0) {
         if (r < 0)

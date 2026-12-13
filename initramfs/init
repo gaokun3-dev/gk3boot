@@ -397,20 +397,33 @@ do_reboot() {
     early_fail "reboot -f returned"
 }
 do_poweroff() {
-    local rc
+    local rc i
     log "poweroff: $1"
     screen_msg "Powering off" "$1"
     fbd_stop
     # 第二级交给执行端之前把 LoaderEntryOneShot 预置成这个条目（P6），从这里重启才回到它；关机时撤销，否则下一次按
     # 电源键外层直接启动这个条目，而不是它的默认项（同 HAL 的正常关机，规格 9.2）。只在 OneShot 等于
     # LoaderEntrySelected 时删；失败只记日志，照常关机
-    if [ "$EFIVARS_OK" = 1 ]; then
-        fbd_sub --clear-oneshot
-        rc=$?
-        # 142 = 128 + SIGALRM：子命令开头的 alarm(5) 到时，进程在可中断的等待中或系统调用返回时被结束。后一种情况下
-        # 调用已经做完，变量可能已删，不能记成 not cleared。uefisecapp 的调用本身卡住时（不可中断）结束不了，停在 fbd_sub
+    if [ "$EFIVARS_OK" != 1 ]; then
+        log "oneshot: efivarfs is not mounted - LoaderEntryOneShot not checked"
+    elif [ ! -x "$FBD" ]; then
+        log "oneshot: not cleared ($FBD is not in this image)"
+    else
+        # 放到后台、最多等 6 秒：子命令自己的 alarm(5) 结束不了卡在 uefisecapp 调用里（不可中断）的进程，在前台等就
+        # 永远关不了机。比 alarm 多等 1 秒，它能结束进程时 142 照样记得到。退出码经文件取（同 fbd_start：PID 1 的 ash
+        # 不保证及时回收，kill -0 会被僵尸骗）
+        rm -f "$RUN/oneshot.rc"
+        log "fastbootd: run --clear-oneshot"
+        ( "$FBD" --clear-oneshot > "$RUN/oneshot.out" 2>> "$FBD_LOG"; echo $? > "$RUN/oneshot.rc" ) &
+        i=0
+        while [ $i -lt 60 ] && [ ! -s "$RUN/oneshot.rc" ]; do sleep 0.1; i=$((i + 1)); done
+        rc=; [ -s "$RUN/oneshot.rc" ] && read -r rc < "$RUN/oneshot.rc"
+        log "fastbootd: --clear-oneshot -> rc=${rc:-none} $(cat "$RUN/oneshot.out" 2>/dev/null)"
+        # 142 = 128 + SIGALRM：alarm(5) 到时，进程在可中断的等待中或系统调用返回时被结束。后一种情况下调用已经做完，
+        # 变量可能已删，不能记成 not cleared
         case "$rc" in
             0) ;;
+            "") log "oneshot: --clear-oneshot still running after 6 s - powering off anyway" ;;
             142) log "oneshot: did not finish within 5 s (rc=142) - LoaderEntryOneShot state unknown" ;;
             *) log "oneshot: not cleared (rc=$rc)" ;;
         esac
