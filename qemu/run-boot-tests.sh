@@ -1612,7 +1612,8 @@ EOF
                 grep -q '^Restarting into the boot menu in 10 s' '$d/serial-1.txt'" || r=1
             t "第一级只跑了一次（复位后 Visor 没有再启动它）" \
                 test "$(grep -c 'gk3boot: no usable boot program' "$d/serial-1.txt")" = 1 || r=1
-            t "复位后 Visor 又启动了一次" test "$(grep -c 'Visor loading' "$d/serial-1.txt")" = 2 || r=1
+            # Visor 缺省不往串口打启动检查点（checkpoints=0），复位按固件加载外层的次数数；Visor 两次启动看下面的 boot.log
+            t "复位后固件又加载了一次外层" test "$(grep -c 'BdsDxe: loading Boot0001 "' "$d/serial-1.txt")" = 2 || r=1
             t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE' '$d/serial-1.txt'" || r=1
             vlog "$d" 1 && python3 qemu/check_visor.py "$d/visor-1.log" 2 \
                 '1+^main: entering menu loop$' '1+^main: menu closed$' \
@@ -1627,10 +1628,11 @@ EOF
         visor_ok && vfresh "$d" b --android-options "gk3.menupick=other" \
             --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && {
             r=0
-            # 第二级在动作模式下不往串口打字，Visor 的菜单也不打：Visor 第二次启动后再等 15 秒
-            Q=(--stop-on "Visor: log ready" --stop-count 2 --stop-delay 15)
+            # 第二级在动作模式下不往串口打字，Visor 的菜单与启动检查点也不打（checkpoints 缺省 0）：固件第二次加载外层后再等 20 秒
+            Q=(--stop-on "BdsDxe: loading Boot0001" --stop-count 2 --stop-delay 20)
             s1_run "$s" "$d" 1 || r=1
-            t "复位了一次（Visor 启动两次）" test "$(grep -c 'Visor loading' "$d/serial-1.txt")" = 2 || r=1
+            # 带上后面的引号：qemu_run.py 停机时写的 "# STOPPED … after 'BdsDxe: loading Boot0001'" 不算
+            t "复位了一次（固件两次加载外层，Visor 两次启动看下面的 boot.log）" test "$(grep -c 'BdsDxe: loading Boot0001 "' "$d/serial-1.txt")" = 2 || r=1
             t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
             t "没有新的 ESP 日志（用户选的项，不是异常）" test ! -s "$d/newlogs-1.txt" || r=1
             vlog "$d" 1 && python3 qemu/check_visor.py "$d/visor-1.log" 2 \
