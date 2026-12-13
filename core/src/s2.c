@@ -333,10 +333,15 @@ gk3_err gk3_s1why_parse(const char *s, uint16_t *why)
     while (*s) {
         size_t n = 0;
         unsigned b;
-        while (s[n] && s[n] != ',')
+        bool name = true;
+        while (s[n] && s[n] != ',') {
+            name = name && ((s[n] >= 'a' && s[n] <= 'z') || dig(s[n]) || s[n] == '_');
             n++;
-        if (!n)
-            return GK3_EINVAL;           /* 空项 */
+        }
+        /* 空项；或有原因名字符集之外的字节 —— 第二级把原文原样传进 Android 的 cmdline，这样的字节会让
+         * gk3_cmdline_android 失败、Android 起不来 */
+        if (!n || !name)
+            return GK3_EINVAL;
         for (b = 0; b < GK3_S1W_COUNT; b++)
             if (gk3_strnlen(kWhy[b], 32) == n && !gk3_memcmp(kWhy[b], s, n))
                 break;
