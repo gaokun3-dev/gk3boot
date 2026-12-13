@@ -801,6 +801,42 @@ gk3_err gk3_ascii_to_ucs2(const char *s, uint16_t *out, size_t out_chars);
  * （GK3_EINVAL）。放不下时返回 GK3_ENOSPC —— 调用方不能把截断后的路径当成原路径用。out_chars 含结尾 NUL。 */
 gk3_err gk3_esp_path(const char *in, uint16_t *out, size_t out_chars);
 
+/* ------------------------------------------------------------------ EC 的开机看门狗（core/src/ecwdt.c） */
+
+/* 固件每次开机以 60 秒武装 EC 的 POST 看门狗（EC 命令 0x55；DXE 早期由 HwOpenWdtDxe 武装，加载启动程序之前由
+ * QcomBds 停止后重新武装），从内部存储启动时只在 ExitBootServices 时停止；到期后平板先收到一次电源键事件（扫描码
+ * 0x0102，菜单把它当作确认），随后关机、再开机（推断是 EC 按住了电源键，直到 PMIC 的长按关机）。第二级在等人处理的状态里停止它（efi/lib/gk3ecwdt.c）。 */
+#define GK3_EC_ADDR       0x38u   /* EC 在 I2C 上的地址（QUP 实例 16，0xA9C000） */
+#define GK3_EC_CMD_WDT    0x55u
+#define GK3_EC_WDT_STOP   3u
+#define GK3_EC_WDT_ARM    1u
+#define GK3_EC_WDT_FRAME  6u      /* 请求帧长度 */
+#define GK3_EC_WDT_RSP    4u      /* 回包长度：err len data PEC */
+#define GK3_EC_TRIES      3u      /* 固件 HwEcLib：失败最多试 3 次 */
+#define GK3_EC_RETRY_MS   20u     /* 两次尝试之间等 20 ms */
+
+/* CRC-8（多项式 0x07），从 crc 接着算 */
+uint8_t gk3_ec_crc8(uint8_t crc, const uint8_t *p, size_t n);
+/* 0x55 的请求帧：02 55 03 op hi lo */
+void gk3_ec_wdt_frame(uint8_t op, uint16_t sec, uint8_t out[GK3_EC_WDT_FRAME]);
+/* 校验带长度字节的回包（err len data… PEC，回包数据长度 ≥ 1 的命令，如 0x55）：err 必须为 0（否则 GK3_EIO），
+ * 数据长度不超过 max_data 且落在 rsp_len 之内（否则 GK3_ERANGE），PEC 对（否则 GK3_ECRC）；参数不对 GK3_EINVAL。
+ * 没有回包数据的命令回的是 err PEC（没有长度字节），不归本函数管：max_data 为 0 返回 GK3_EINVAL。 */
+gk3_err gk3_ec_check(const uint8_t *req, size_t req_len, const uint8_t *rsp, size_t rsp_len, uint8_t max_data);
+
+typedef struct {
+    /* 一次传输：写 req（req_len 字节），再读 rsp_len 字节到 rsp；返回 0 = 传输成功，*done = 实际传输的字节数（写 + 读）；
+     * 非 0 = 传输失败（原因由调用方记在 ctx 里） */
+    int (*xfer)(void *ctx, uint8_t *req, size_t req_len, uint8_t *rsp, size_t rsp_len, size_t *done);
+    void (*sleep_ms)(void *ctx, unsigned ms);
+    void *ctx;
+} gk3_ec_io;
+
+/* 发一条 0x55 命令（op、sec）并校验回包，照固件 HwEcLib：最多 GK3_EC_TRIES 次、间隔 GK3_EC_RETRY_MS，每次尝试前把
+ * rsp 清零。传输失败或字节数不是帧长加回包长时为 GK3_EIO，回包不对同 gk3_ec_check；返回最后一次的结果。
+ * tries 非 NULL 时写入实际尝试的次数。io 或 io->xfer 为 NULL 时 GK3_EINVAL。 */
+gk3_err gk3_ec_wdt_send(const gk3_ec_io *io, uint8_t op, uint16_t sec, uint8_t rsp[GK3_EC_WDT_RSP], unsigned *tries);
+
 #ifdef __cplusplus
 }
 #endif

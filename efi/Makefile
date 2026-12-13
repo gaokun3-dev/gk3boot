@@ -41,8 +41,9 @@ SECTIONS := -j .text -j .sdata -j .data -j .dynamic -j .rodata -j .rel -j .rela 
 CORE_SRC := $(wildcard $(GK3)/core/src/*.c)
 CORE_OBJ := $(patsubst $(GK3)/core/src/%.c,$(B)/core/%.o,$(CORE_SRC))
 LIB_OBJ  := $(B)/lib/gk3efi.o
-# 第一级与第二级共用：找盘与 misc 读写、Boot Loader Interface 变量与文件设备路径、按键电平（探针与 QEMU 测试用的假程序不链这几个）
-BOOTLIB_OBJ := $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(B)/lib/gk3keys.o
+# 第二级用（第一级只链其中的 gk3disk 与 gk3bli）：找盘与 misc 读写、Boot Loader Interface 变量与文件设备路径、按键电平、
+# 停止 EC 的开机看门狗（探针与 QEMU 测试用的假程序不链这几个）
+BOOTLIB_OBJ := $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(B)/lib/gk3keys.o $(B)/lib/gk3ecwdt.o
 LIB_HDR  := $(wildcard $(GK3)/efi/lib/*.h)
 
 # QEMU 测试用的假内核与假第二级总是有；探针（S4）、入口（S5）、第一级的源码在才编

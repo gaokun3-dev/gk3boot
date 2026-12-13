@@ -3,6 +3,7 @@
  * （AbsolutePointer，点哪项选哪项）。 */
 #include "menu.h"
 
+#include "gk3ecwdt.h"
 #include "gk3keys.h"
 
 typedef struct {
@@ -323,9 +324,12 @@ gk3_menu_end gk3_menu_run(const gk3_menu_req *req, gk3_pick *out)
     if (req->reason)
         wrap_reason(req->reason);
     unsigned sel = 0;
-    /* 1. 画出菜单，关掉看门狗（等人选，多久都行） */
+    /* 1. 画出菜单，关掉看门狗与 EC 的开机看门狗（等人选，多久都行）。两种菜单都是等人处理的状态：按键调出的菜单本身
+     *    就是用户操作；fail-open 菜单没人操作时由第 7 步的 300 秒关机收尾，不停的话约 60 秒后 EC 送来的电源键会被当作
+     *    确认，选中"启动 Android"冷复位重试，形成无人值守的重启循环（gk3ecwdt.h） */
     draw_all(sel);
     gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
+    gk3_ec_wdt_stop();
     /* 2. 启动触摸（约 0.6 s，与下面等按键松开重叠） */
     abs_pointer *ap = touch_open();
     /* 3. 等三个键都松开：调出菜单时按着的键不能直接当作确认。最多 10 秒，之后照样继续（按住不放的键不会再产生按下事件） */

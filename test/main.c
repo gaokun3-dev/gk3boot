@@ -92,6 +92,7 @@ int main(int argc, char **argv)
         {"BCB 分派决定", test_dispatch},
         {"两级加载（版本块、登记、第一级）", test_s2},
         {"开机菜单的触发", test_keys},
+        {"EC开机看门狗（帧、回包与重试）", test_ecwdt},
         {"boot.img", test_bootimg},
         {"cmdline", test_cmdline},
         {"SMBIOS序列号", test_smbios},

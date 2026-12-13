@@ -65,6 +65,7 @@
 
 #include "gk3bli.h"
 #include "gk3disk.h"
+#include "gk3ecwdt.h"
 #include "gk3keys.h"
 #include "handoff.h"
 #include "logo.h"
@@ -1789,7 +1790,9 @@ static void __attribute__((noreturn)) failopen_menu(const char *why)
             g_menu_drawn = true;
             gk3_menu_end e = gk3_menu_run(&rq, &p);
             if (e == GK3_MENU_NO_GOP) {
+                /* 停掉 EC 的开机看门狗，否则它约 60 秒后先到，关机再开机，又回到这里（gk3ecwdt.h） */
                 gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
+                gk3_ec_wdt_stop();
                 gk3_screenf("Android cannot be started. Powering off in 60 s\n");
                 gk3_bs->Stall(60 * 1000 * 1000);
                 power_off("fail-open without GOP");

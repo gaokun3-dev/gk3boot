@@ -263,7 +263,7 @@ id=<16位小写十六进制，不为全0>
 - 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`）时写`LoaderConfigTimeoutOneShot=menu-force`（属性`NV|BS|RT`，读回核对），10秒后冷复位：外层显示菜单、不倒计时，用户可以进入其他系统或安装器。
 - 否则（没有bit1，或写入、读回失败）关闭看门狗，60秒后关机。变量没有写好时不复位：复位后外层会按默认项再次启动第一级。
 
-两种结局都不会形成无人值守的重启循环。
+两种结局本身都不复位进入循环，但第一级不停止固件的EC开机看门狗（§5.5）：没人操作时它约60秒后先到，平板关机再开机。外层不倒计时的菜单把它送来的电源键当作确认、启动默认项，60秒后关机的一支也被它抢先；外层的默认项仍是第一级时，平板因此每约一分钟重启一次，直到有人操作。这一情形只在没有任何可用的第二级时出现。
 
 ### 4.5 试启动与提交
 
@@ -365,10 +365,12 @@ id=<16位小写十六进制，不为全0>
 | 恢复模式 / Recovery | 选中槽的`boot_x`可用，且ramdisk同时有`first_stage_ramdisk/`与`system/bin/recovery` | 启动`boot_x`里的recovery；不碰BCB、不扣`tries`、不计`boot_streak` |
 | 刷机模式 / Fastboot | 本版本目录有`fastboot.img`，且至少一个槽的`boot_x`可用 | `why=fastboot`进执行端 |
 | 第三方 Recovery / Third-party recovery | `EFI/gk3recovery/ramdisk.img`存在，且选中槽的`boot_x`可用 | 等同`gk3.initrd=EFI/gk3recovery/ramdisk.img`（§5.8） |
-| 其他系统 / Other systems | 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`） | 写`LoaderConfigTimeoutOneShot=menu-force`（`NV|BS|RT`，UCS-2加结尾NUL，写后读回）后冷复位，外层显示菜单、不倒计时；写不进去时留在菜单里，上方显示"无法设置启动管理器变量" |
+| 其他系统 / Other systems | 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`） | 写`LoaderConfigTimeoutOneShot=menu-force`（`NV|BS|RT`，UCS-2加结尾NUL，写后读回）后冷复位，外层显示菜单、不倒计时（EC开机看门狗仍在开机约60秒时到期，§5.5：外层为systemd-boot时总是如此，为Visor时只在无人操作时）；写不进去时留在菜单里，上方显示"无法设置启动管理器变量" |
 | 关机 / Power off | 总是 | 这次运行预置过`LoaderEntryOneShot`且它仍是写下的值时先删除（§5.7），然后`ResetSystem(EfiResetShutdown)` |
 
 **输入**：画出菜单后关闭看门狗；等三个键全部松开（最多10秒），清空ConIn，读一次触摸状态作为基准，然后才接受音量键、电源键、回车、空格与触摸。连续300秒没有输入时清屏并关机（不是冷复位）。没有GOP时按键调出的菜单直接启动Android。菜单上的中文必须写在`efi/boot/menu.c`的字符串里：`mkfont.py`只从这个文件挑选字形。
+
+**EC开机看门狗**：固件每次开机以60秒武装EC的开机看门狗（EC命令0x55），从内部存储启动时只在`ExitBootServices`时停止；到期后平板先收到一次电源键事件（扫描码0x0102，菜单把它当作确认），随后关机再开机（推断是EC按住了电源键，直到PMIC的长按关机）。按键调出的菜单与fail-open菜单（§5.6）都是等人处理的状态，画出后就停止它，之后不再武装：菜单可以一直等，没人操作时由300秒无输入关机收尾。fail-open菜单不停止的话，那次电源键会选中"启动 Android"冷复位重试，没人操作时每约一分钟重启一次。停止命令经高通I2C协议的实例16发给EC（`efi/lib/gk3ecwdt.c`；帧、回包校验与重试在`core/src/ecwdt.c`），每次开机只发一次，只在有华为触摸启动协议的固件上发送；发送失败只记日志，此时菜单仍会在开机约60秒时（从固件武装起算）被打断。
 
 ### 5.6 fail-open
 
@@ -377,7 +379,7 @@ id=<16位小写十六进制，不为全0>
 1. 记日志并写入ESP（§5.9），屏幕上显示原因。
 2. 这次是试启动版本、不是观察模式且记录可写时，把试启动标成失败（事件15，aux 4）。
 3. 有GOP时显示fail-open菜单：上方为标题"无法启动 Android / Android cannot be started"与原因（ASCII，按屏宽折行，最多4行），下方为§5.5中当时可用的项。"启动 Android"在这里表示重试：预置`LoaderEntryOneShot`（§5.7）后冷复位。选恢复模式、刷机模式、第三方Recovery后若再次失败，回到本菜单并换成新的原因。输入与300秒无输入关机同§5.5。
-4. 没有GOP时原因已在ConOut上，关闭看门狗，60秒后关机。
+4. 没有GOP时原因已在ConOut上，关闭看门狗与EC开机看门狗（§5.5），60秒后关机。
 
 除了用户选择的项，fail-open不冷复位、不返回外层（返回或复位都会让外层再次启动我们，无人值守时形成重启循环），也不把`LoaderEntryOneShot`写成别的条目。观察模式同样写日志、显示菜单，但不写`misc`；用户选的项要写变量时照常写。
 
@@ -454,7 +456,7 @@ id=<16位小写十六进制，不为全0>
 
 主菜单的项：Reboot to Android、Restart fastboot（或Start fastboot）、Factory reset、Show log、Other systems、Power off。
 
-- **Other systems**：`/init`在启动时挂载`efivarfs`（挂载点不在即不是EFI启动，不等待；uefisecapp晚于`/init`注册时每100 ms重试，最多5秒，仍失败只记日志），`gk3-fbi bli`报告外层的`LoaderFeatures`有bit1时才列出此项。选中后由`gk3-fastbootd --loader-menu`写入变量，成功则重启，外层显示菜单、不倒计时；写不进去时留在主菜单并显示原因，守护进程重新启动。
+- **Other systems**：`/init`在启动时挂载`efivarfs`（挂载点不在即不是EFI启动，不等待；uefisecapp晚于`/init`注册时每100 ms重试，最多5秒，仍失败只记日志），`gk3-fbi bli`报告外层的`LoaderFeatures`有bit1时才列出此项。选中后由`gk3-fastbootd --loader-menu`写入变量，成功则重启，外层显示菜单、不倒计时（EC开机看门狗的限制同§5.5"其他系统"一项）；写不进去时留在主菜单并显示原因，守护进程重新启动。
 - 变量的写法与HAL相同：文件已存在时先清除`FS_IMMUTABLE_FL`，再以一次`write()`写入"4字节属性 + 数据"，读回比对属性的低3位与数据，最后恢复`FS_IMMUTABLE_FL`。
 - `gk3-fbi bli`只读，打印一行`features=0x<十六进制> selected=<条目ID>`；`efivarfs`没有挂载时退出码为1。
 - 离开菜单回Android之前，`why=recovery`、`prompt_wipe`、`recovery_loop`的BCB由执行端清除；`why=wipe`只在用户明确拒绝擦除时清除。从执行端重启后经第二级预置的`LoaderEntryOneShot`回到Android条目（§5.7）。
