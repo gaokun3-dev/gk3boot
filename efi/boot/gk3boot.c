@@ -38,9 +38,9 @@
  * 动作模式的正常入口在分派之前弹出：启动 Android、恢复模式、刷机模式、第三方 Recovery、其他系统、关机，只列当时走得通的项。
  *
  * fail-open（规格 8.6）：可恢复的处理（换槽、进执行端）都做过之后仍无法启动 Android（执行端不可用、boot_x 无法使用、交接
- * 返回、选项不合法、未找到盘等）→ 写 ESP 日志；试启动版本把试启动标成失败（动作模式）→ fail-open 菜单：上方是原因，下方是
- * 当时可用的项（"启动 Android" = 冷复位重试）。菜单连续 300 秒没有输入就关机；没有 GOP 时 60 秒后关机。除了用户选的项，
- * 不冷复位、不返回外层：返回或复位都会让外层再次启动我们，形成无人值守的重启循环。
+ * 返回、选项不合法、未找到盘等）→ 关掉看门狗、写 ESP 日志；试启动版本把试启动标成失败（动作模式）→ fail-open 菜单：上方是
+ * 原因，下方是当时可用的项（"启动 Android" = 冷复位重试）。菜单连续 300 秒没有输入就关机；没有 GOP 时 60 秒后关机。除了用户
+ * 选的项，不冷复位、不返回外层：返回或复位都会让外层再次启动我们，形成无人值守的重启循环。
  *
  * 预置 LoaderEntryOneShot（规格 P6、9.2）：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单里
  * "启动 Android"冷复位之前，试启动版本发现 boot_x 内容损坏、标失败后冷复位之前（规格 8.7），以及动作模式下还在验证的
@@ -197,6 +197,9 @@ static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char
 {
     static char why[512];
     va_list ap;
+    /* fail-open 不返回，有自己的空闲关机；看门狗复位只会让外层再启动我们，下面的慢操作（菜单项要重读 boot_x）也
+     * 不该被它打断 */
+    gk3_bs->SetWatchdogTimer(0, 0, 0, NULL);
     va_start(ap, fmt);
     gk3_vsnprintf(why, sizeof(why), fmt, ap);
     va_end(ap);
