@@ -57,7 +57,8 @@ cleanup() {
     # --clear-oneshot 的测试把 OneShot 自身 bind mount 过：中途退出时先卸掉，否则下一次 rm -rf "$W" 报 EBUSY
     for f in "$W/efivars"/*; do mountpoint -q "$f" 2>/dev/null && umount "$f"; done
     # 子命令的测试给变量文件置过 FS_IMMUTABLE_FL：去掉，下一次 rm -rf "$W" 才删得掉（中途退出时也一样）。只看普通文件与
-    # 目录：在 --clear-oneshot 的 FIFO 一项中途退出时 OneShot 是没有写端的 FIFO，iflag 以只读方式打开它会一直阻塞
+    # 目录：在 --loader-menu、--clear-oneshot 的 FIFO 一项中途退出时变量文件是没有写端的 FIFO，iflag 以只读方式打开它
+    # 会一直阻塞
     for f in "$W/efivars" "$W/efivars"/*; do { [ -f "$f" ] || [ -d "$f" ]; } && iflag clear "$f" 2>/dev/null; done
 }
 trap cleanup EXIT
@@ -755,6 +756,15 @@ check "清掉这一位之后写入失败（文件 0444，没有 CAP_DAC_OVERRIDE
 check "  失败在清位之后：open 报 EACCES（还带这一位时是 EPERM）" out_has "create $VARF: Permission denied"
 check "  变量原样，FS_IMMUTABLE_FL 已设回" var_5_imm
 iflag clear "$VARF"; chmod 0644 "$VARF"
+# 写变量卡住时 /init 不能一直停在 "Setting the boot manager variable..."：变量换成没有写端的 FIFO，open 一直阻塞，
+# 5 秒后 alarm 结束进程（timeout 30 的用意同下面 --clear-oneshot 的 FIFO 一项）
+rm -f "$VARF"; mkfifo "$VARF"
+t0=$(date +%s)
+sub_as timeout 30 -- "$CL_A" --loader-menu --efivars="$EV"
+t1=$(date +%s)
+check "打开变量卡住（没有写端的 FIFO）⇒ 5 秒后由 SIGALRM 结束，退出码 142（得到 $RC，用时 $((t1 - t0)) 秒）" \
+    sh -c "[ '$RC' = 142 ] && [ $((t1 - t0)) -ge 4 ] && [ $((t1 - t0)) -le 15 ]"
+rm -f "$VARF"
 sums "$W/a.img" "$MA" "$W/lm1.json"
 check "--loader-menu 不碰盘：整盘一字节不变" same_except "$W/lm0.json" "$W/lm1.json" ''
 
