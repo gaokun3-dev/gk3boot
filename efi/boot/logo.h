@@ -1,4 +1,4 @@
-/* gk3boot 的开机 Logo（规格 8.12，docs/single-entry.md §5）：按 ACPI BGRT 在原位重画固件开机时显示的 Logo。交给内核
+/* gk3boot 的开机 Logo（规格 8.12，README.md §5.10）：按 ACPI BGRT 在原位重画固件开机时显示的 Logo。交给内核
  * 之后它一直留在屏幕上：正常启动 Android 时 cmdline 带 drm_client_lib.active=，内核不建 DRM 客户端（没有 fbcon），
  * msm 沿用固件留下的画面，直到 SurfaceFlinger 第一次用显示。仓库里不存华为的 Logo。 */
 #ifndef GK3BOOT_LOGO_H

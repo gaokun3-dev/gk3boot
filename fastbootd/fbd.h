@@ -288,8 +288,9 @@ int fb_sub_wipe(bool confirm);
 int fb_sub_clear_bcb(void);
 /* --loader-menu：LoaderConfigTimeoutOneShot=menu-force（"Other systems"，规格 8.11）。efivars = efivarfs 的目录 */
 int fb_sub_loader_menu(const char *efivars);
-/* --clear-oneshot：关机之前，LoaderEntryOneShot 等于 LoaderEntrySelected 时删除它（同 HAL 正常关机，规格 9.2）。
- * 第二级交给执行端之前预置了它（P6），不删的话下一次开机直接进这个条目，而不是外层的默认项 */
+/* --clear-oneshot：关机之前，LoaderEntryOneShot 等于 LoaderEntrySelected 时删除它（规格 9.2；不看 BCB 与槽的状态，
+ * 规则与 HAL 不同，见 sub.c）。第二级交给执行端之前预置了它（P6），不删的话下一次开机直接进这个条目，而不是外层的
+ * 默认项 */
 int fb_sub_clear_oneshot(const char *efivars);
 
 /* ------------------------------------------------------------------ BLI 变量（efivar.c） */

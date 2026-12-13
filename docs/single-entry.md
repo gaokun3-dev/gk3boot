@@ -1,10 +1,14 @@
 # gk3boot 单入口重构与启动链路整理
 
-本方案以"只保留一个 Android 启动入口"为主线，重新划分 systemd-boot 与 gk3boot 的职责，并一并收口第三方 Recovery、救援系统、开机菜单、开机画面衔接和 gk3boot 自身的更新。第 8 节是 2026-12-05 至 12-09 前置探针与菜单第一版的实测结果，前面各节已经按它修订。
+> **这是 2026-12-09 的方案，已被取代，不是现行设计。** 现行设计以 [README](../README.md) §1–§6 为准：外层（Visor 或 systemd-boot）选系统，安装之后不再改它的配置；gk3boot 只启动 Android，分成固定路径的第一级与版本目录里的第二级；"其他系统"写 `menu-force` 后冷复位；fail-open 永不返回。
+>
+> 第 1–7 节是当时的现状与方案，只作历史保留，没有按实现逐条修订。与实现不符的主要有：§2 的 `menu-disabled`、由 gk3boot 链式加载 Windows、默认系统存进 GK3 记录、`next=sdboot-menu`；§3 的"开机按住音量键"呼出（实际是电源键加音量键，单独按音量是 Visor 的手势）、返回 `EFI_SUCCESS` 的 fail-open、"损坏时换槽没做"（已实现）；§4 的 `next_kind`、完整 `recovery.img`、`fastboot flash recovery` 与收编救援系统；§5 的 `DEFERRED_TAKEOVER`；§6 的方案 A（实现的是第一级 + 版本目录 + 登记文件的两级结构，也不是那里的方案 B，见 README §4）；§7 的验收项。第 8 节的实测结果仍可作背景参考，其中 ⑤、⑨ 已按 12-13 的现状补充、更新。
+
+本方案以"只保留一个 Android 启动入口"为主线，重新划分 systemd-boot 与 gk3boot 的职责，并一并收口第三方 Recovery、救援系统、开机菜单、开机画面衔接和 gk3boot 自身的更新。第 8 节是 2026-12-05 至 12-09 前置探针与菜单第一版的实测结果。
 
 两条硬要求（用户 12-09）：**UI 要自明其意；绝不为菜单拖慢启动**——不按键时开机路径上不加任何等待。
 
-## 1. 现状与问题
+## 1. 现状与问题（12-09 时，历史）
 
 ```
 UEFI ──► systemd-boot（菜单 6–7 项）
@@ -21,7 +25,7 @@ UEFI ──► systemd-boot（菜单 6–7 项）
 - **外部条目写死槽位**：gaokun3-dev/gk3boot#1 修的就是这类问题，第三方 Recovery 条目里的 `androidboot.slot_suffix` 换槽后没人更新，OrangeFox 按旧槽读动态分区元数据，四个分区都挂载不上。
 - **后备条目没派上过用场**：实际使用中还没出现过 gk3boot 自身失效、只能靠直连条目启动的情况。
 
-## 2. 目标结构
+## 2. 目标结构（历史方案，已被取代）
 
 ```
 UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启动 gk3boot）
@@ -40,7 +44,7 @@ UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启�
 
 "更多启动项"走现有的 `next=sdboot-menu` 路径，返回 `EFI_SUCCESS`，systemd-boot 停在不倒计时的菜单上。
 
-## 3. Android 只保留一个条目
+## 3. Android 只保留一个条目（历史方案，已被取代）
 
 条目指向不带版本号的固定路径（例如 `EFI/gk3boot/gk3boot.efi`），Android 相关的逻辑全部收进 gk3boot。
 
@@ -56,7 +60,7 @@ UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启�
 - **重新设计 fail-open**：删掉直连条目后，fail-open 没有可跳的目标；只剩一个 Android 条目时，systemd-boot 的启动计数也不再起作用（计数用尽的条目仍是唯一匹配 `default` 的项）。改为由 gk3boot 自己处理可恢复的异常（换槽、进执行端）；确实起不来时在屏幕上显示原因，然后返回 `EFI_SUCCESS` 退回 systemd-boot 菜单，保证还能进 Windows，而不是冷复位后陷入启动循环。
 - **HAL 回收目录的规则要跟着改**：现在 HAL 每次开机都会删除 `EFI/gk3boot/` 下没有任何条目引用的目录，只留 `log/`（[`device/huawei/gaokun3/boot_control/Gk3Boot.cpp`](https://github.com/gaokun3-dev/gaokun-android/blob/dev/device/huawei/gaokun3/boot_control/Gk3Boot.cpp) 回收未引用版本目录那一段）。新布局里不靠条目引用的文件（固定路径的 `gk3boot.efi`、第 4 节的 `recovery.img`、执行端的 `fastboot.img`）都要列入保留名单。
 
-## 4. 第三方 Recovery 与救援系统
+## 4. 第三方 Recovery 与救援系统（历史方案，已被取代）
 
 以 gaokun3-dev/gk3boot#1 为基础，统一收进 gk3boot：
 
@@ -66,7 +70,7 @@ UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启�
 - **统一刷写方式**：由执行端完成，`fastboot flash recovery <img>` 写到 ESP 固定位置，用法与常规 Android 设备一致。
 - **收编救援系统**：安装器的救援系统（`<mid>-rescue*.conf`）也是"ESP 上的 initrd + 槽内核"，沿用同一套机制。
 
-## 5. 开机画面衔接
+## 5. 开机画面衔接（历史方案，已被取代；时间线仍可参考）
 
 目标是从按电源键到 Android 开机动画全程不出现文字、不明显闪黑。2026-12-09 实测的时间线（以华为 Logo 出现为 0 秒，`menu-hidden` 下冷开机）：
 
@@ -87,7 +91,7 @@ UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启�
    - **触摸会停在 I2C 模式**：固件每次开机都由 `TouchPanelInit` 先拉高 gpio174、再拉高 gpio99 复位触摸芯片，芯片因此以 I2C HID 模式启动；Android 的 `himax-spi` 能用，靠的是之后以 gpio174 低电平再重载一次芯片固件（[`patches/kernel/dts/0001-arm64-dts-gaokun3-drive-ts-mode-gpio174-low.patch`](https://github.com/gaokun3-dev/gaokun-android/blob/dev/patches/kernel/dts/0001-arm64-dts-gaokun3-drive-ts-mode-gpio174-low.patch)）。如果这次重载只来自面板复位，跳过面板复位后 Android 里触摸就会失灵。实现前要先确认 `himax-spi` 自己会不会复位芯片。
    - 判断能否沿用的条件必须保守，状态不确定就退回完整初始化。SurfaceFlinger 首次提交时会不会短暂闪烁，实现后上机确认。
 
-## 6. gk3boot 自身的更新
+## 6. gk3boot 自身的更新（历史方案，已被取代）
 
 现在新槽首次开机仍由旧版 gk3boot 引导，开机完成后 HAL 才启用新版，所以新系统必须兼容旧版 gk3boot。迁移 recovery-as-boot 时就碰到过：旧版不会加 `force_normal_boot`，只能让 postinstall 先删掉指向旧入口的条目、直接启用新版，并在设备树里加构建检查。
 
@@ -97,7 +101,7 @@ UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启�
 
 方案 B（两级结构，长期备选，本轮不做）：ESP 上只留一个基本不变的外层，负责选槽、扣 tries、读取并校验 `boot_x`，再启动 `boot_x` 的 second 段里的 gk3boot（second 段在镜像头 SHA-1 的校验范围内），使 gk3boot 随槽更新与回滚，OTA 期间不写 ESP。代价：扣 tries 必须放在外层，进 Recovery 又不能扣，所以外层仍要识别 BCB；second 段不含 gk3boot 的镜像要由外层直接引导，外层仍须保留完整启动逻辑；刷回旧版 `boot.img` 时旧版 gk3boot 会读到新版写的 GK3 记录，而现在的 `gk3_rec_validate` 遇到版本号不同就判无效并重建，会丢掉迁移标记与双系统设置，记录格式要改成向后兼容地扩展；还要改 ROM 构建流程，把 gk3boot 打进 second 段，`fastboot.img` 的存放也要另行设计。工作量远高于方案 A，下一个版本周期内做不完。
 
-## 7. 切换与验收
+## 7. 切换与验收（历史方案，已被取代）
 
 上述改造在下一个版本一次完成，不拆中间阶段：
 
@@ -107,7 +111,7 @@ UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启�
 - **外部与配套**：发版前与 gaokun3-dev/gk3boot#1 的作者定下第三方 Recovery 的入口约定；开机画面相关的 gk3boot、内核配置、Android cmdline 同版合入。
 - **验收**：两套安装器全新安装、上一版本 OTA 升级、回滚到上一版本、双系统切换（含 gk3boot 菜单里的"Windows"）、第三方 Recovery、开机菜单（按键与触摸两种呼出、菜单内触摸操作）、"系统菜单"回到 systemd-boot、执行端入口、`boot_x` 损坏自动换槽、新版 gk3boot 试启动失败回退、开机画面全流程，以及开机菜单用过触摸之后 Android 里的触摸。
 
-## 8. 前置探针的实测结果（2026-12-05 至 12-09）
+## 8. 前置探针的实测结果（2026-12-05 至 12-09；背景）
 
 用 `efi/probe/` 的只读探针经 systemd-boot 条目进入，开发机 BIOS 2.16，配合拍照和开机录像。
 
@@ -133,7 +137,7 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 
 ### ⑤ PMIC 上音量键的电平可以直接读
 
-固件按键驱动 ButtonsDxe（`5bd181db-…`）不靠按下事件：它每次轮询都读 PMIC 上按键此刻的电平、自己比前后状态。照它的读法（反汇编见 `menu.c` 与 `gk3probe.c` 的 `step_pon`）：PwrOn 协议（`9ba45b66-…`）第 0x18 号函数读电源键（参数 0, 0）和音量下（RESIN，参数 0, 1）；PmicGpio 协议（`4bc5c6d7-…`）第 0x38 号函数读音量上（参数 1, 5, 0，值不为 1 算按下）。`gk3probe.pon` 上机核对：两个键各自按住、同时按住都读得对，一次约 13 µs。
+固件按键驱动 ButtonsDxe（`5bd181db-…`）不靠按下事件：它每次轮询都读 PMIC 上按键此刻的电平、自己比前后状态。照它的读法（反汇编见 `menu.c` 与 `gk3probe.c` 的 `step_pon`）：PwrOn 协议（`9ba45b66-…`）第 0x18 号函数读电源键（参数 0, 0）和音量下（RESIN，参数 0, 1）；PmicGpio 协议（`4bc5c6d7-…`）第 0x38 号函数读音量上（参数 1, 5, 0，值不为 1 算按下）。`gk3probe.pon` 上机核对：两个键各自按住、同时按住都读得对，一次约 13 µs。12-13 同样核对了电源键：读到的是实时电平，不是锁存值（只在按住期间为 1，探针开始时开机那一按已经松开、读到 0）；同时按住电源键与音量下约 3 秒，没有引起复位或关机。
 
 ### ⑥ 按住的音量键会被 menu-hidden 的 systemd-boot 读走
 
@@ -153,7 +157,7 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 
 ### ⑨ Visor 作外层引导器的试用（12-09）
 
-协作者提议让 gk3boot 只启动 Android、选系统交给外层的 [Visor](https://github.com/IO-ZetZor/Visor-BootManager)。原版（ed4ddb9）在本机画面正常，但音量键、电源键、触摸都不能用：它的横排布局用左右键换条目，上下键只在条目行和电源图标行之间切焦点；电源键报的 `0x0102` 不当确认；触摸不调华为的启动协议。给它打的补丁在 org fork 的 [`gaokun3` 分支](https://github.com/gaokun3-dev/Visor-BootManager/tree/gaokun3)：
+协作者提议让 gk3boot 只启动 Android、选系统交给外层的 [Visor](https://github.com/IO-ZetZor/Visor-BootManager)。原版（ed4ddb9）在本机画面正常，但音量键、电源键、触摸都不能用：它的横排布局用左右键换条目，上下键只在条目行和电源图标行之间切焦点；电源键报的 `0x0102` 不当确认；触摸不调华为的启动协议。给它打的补丁在 org fork 的 [`gaokun3-keys` 分支](https://github.com/gaokun3-dev/Visor-BootManager/tree/gaokun3-keys)：
 
 - `autoboot` 时先读 PMIC 电平（与 ⑤ 同一套），按住任一音量键就显示菜单；
 - `0x0102` 当回车；上下键在全部条目和电源动作之间环形移动；
@@ -162,7 +166,7 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 
 实测：sd-boot `timeout menu-hidden`、默认项指向 Visor，Visor `autoboot=1`。不按键时 Visor 在 0.14 s 交给 gk3boot；开机后按住音量下，Visor 显示菜单，触摸在菜单出现前已启动好（GUI 初始化约 0.7 s，只在显示菜单时发生）；音量键、电源键、触摸都能用。
 
-要注意的 Visor 行为：默认的 `selfheal` 会新建 `Boot####` 并改写 `BootOrder`，本机要写 `selfheal=0`；`LoaderConfigTimeoutOneShot=menu-force` 只改 timeout，压不住 `autoboot=1`（`src/core/main.c:615`）；`boot.conf` 写了 `timeout` 就忽略 NVRAM 的 `LoaderConfigTimeout`；条目 ID 由名字推出（如 `android`），与 systemd-boot 的文件名不同。
+要注意的 Visor 行为：默认的 `selfheal` 会新建 `Boot####` 并改写 `BootOrder`，本机要写 `selfheal=0`；`boot.conf` 写了 `timeout` 就忽略 NVRAM 的 `LoaderConfigTimeout`。12-09 时 `LoaderConfigTimeoutOneShot=menu-force` 只改 timeout、压不住 `autoboot=1`，fork 里已改成由 timeout 变量决定是否显示菜单（1cb1acd，经 938b2ca 合入），`menu-force` 现在优先于 `autoboot`。条目 ID：BLS 条目取 `.conf` 文件名的主干（`gk3-android.conf` → `gk3-android`，systemd-boot 下则带 `.conf`），自动发现的 Windows 启动管理器固定为 `windows-boot-manager`。
 
 ### ④ 黑屏时长
 

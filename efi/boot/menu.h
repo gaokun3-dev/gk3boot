@@ -1,4 +1,4 @@
-/* gk3boot 的启动菜单（docs/single-entry.md §3，规格 8.3–8.6）。只管画面与输入，选了之后怎么做由 gk3boot.c 决定。
+/* gk3boot 的启动菜单（README.md §5.5、§5.6，规格 8.3–8.6）。只管画面与输入，选了之后怎么做由 gk3boot.c 决定。
  *
  * 两种：开机时按着电源键再按音量键调出的菜单（规格 8.2；按键电平由 efi/lib/gk3keys.c 读，判定在 libgk3core 的
  * gk3_keys_menu），与 Android 无法启动时的 fail-open 菜单（标题换成"无法启动 Android"，下面列出原因，规格 8.6）。 */

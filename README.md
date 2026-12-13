@@ -45,11 +45,12 @@ UEFI固件
 │   │                      #   gk3keys（PMIC按键电平），第一级与第二级共用
 │   ├── stage1/            # 第一级（gk3boot-stage1.efi）
 │   ├── boot/              # 第二级（gk3boot.efi）：选槽与分派、Linux EFI Stub交接（handoff.{c,h}）、启动菜单（menu.{c,h}、mkfont.py）
-│   └── probe/             # gk3probe.efi：只读硬件探针（BlockIo、GPT、misc、boot_x、Watchdog与ResetSystem）
+│   └── probe/             # gk3probe.efi：硬件探针（BlockIo、GPT、misc、boot_x、Watchdog与ResetSystem、按键与触摸）；除自己的
+│                          #   日志外不写盘，但按选项会启动触摸、把gpio174拉低（gk3probe.touchstart）或给设备绑驱动
 ├── fastbootd/             # gk3-fastbootd：Fastboot协议守护进程与--wipe-data / --clear-bcb / --loader-menu / --clear-oneshot子命令
 ├── initramfs/             # fastboot.img的构建脚本、PID 1（/init）与辅助工具gk3-fbi
 ├── test/                  # 单元测试（libgk3core）、AOSP对照测试、gk3-misc测试、fastbootd测试与实机向量
-├── qemu/                  # AAVMF + systemd-boot + NVMe整盘的QEMU端到端测试（测试盘生成、判定脚本）
+├── qemu/                  # AAVMF + systemd-boot（或Visor）+ NVMe整盘的QEMU端到端测试（测试盘生成、判定脚本）
 └── scripts/               # 构建镜像、容器与QEMU测试脚本、版本串（version.sh）、上游参考克隆（clone-refs.sh）
 ```
 
@@ -89,7 +90,7 @@ efi        /EFI/gk3boot/gk3boot.efi
 ```
 
 - 不写`options`：第二级需要的一切由第一级与第二级自己决定。条目里给出的`options`由第一级原样转交第二级（§4.3），只用于调试与测试。
-- 条目ID：systemd-boot下为`gk3-android.conf`，Visor下为`gk3-android`。第二级、执行端与HAL都不构造、不比较ID，需要时一律取外层写入的`LoaderEntrySelected`。
+- 条目ID：systemd-boot下为`gk3-android.conf`，Visor下为`gk3-android`。第二级、执行端与HAL都不构造ID、也不拿它和写死的名字比较，需要时一律取外层写入的`LoaderEntrySelected`；撤销预置的`LoaderEntryOneShot`之前只拿它与`LoaderEntrySelected`（第二级另与这次写下的值）比较（§5.7）。
 - systemd-boot下，没有`LoaderEntryDefault`、`loader.conf`也没有能匹配的`default`行时，默认项是排在最前的条目；`0gk3`排在字母开头的`sort-key`之前，所以默认仍是Android。
 
 ### 2.3 从0.3.0布局迁移
@@ -170,7 +171,7 @@ efi        /EFI/gk3boot/gk3boot.efi
 |---|---|---|---|---|
 | 384 | 4 | `s2_magic` | 小端`0x56334B47`（字节`47 4B 33 56`，`"GK3V"`）；不等于它时整块视为空 | 第一级、第二级、HAL、安装器 |
 | 388 | 1 | `s2_layout` | `1`。读者只要求≥1；以后扩展只在本块末尾之后加字段，写者在块已存在时保留原值 | 同上 |
-| 389 | 1 | `trial_state` | `0`无试启动，`1`试启动中，`2`已失败（失败的`trial_ver`一直留在记录里，直到第一级采纳下一份登记，其间目录扫描不选它）；其他值按0处理 | 第一级、第二级（试启动版本fail-open时标失败）、HAL |
+| 389 | 1 | `trial_state` | `0`无试启动，`1`试启动中，`2`已失败（失败的`trial_ver`一直留在记录里，直到第一级采纳下一份登记，其间目录扫描不选它）；其他值按0处理 | 第一级、第二级（试启动版本fail-open时标失败，aux 4；发现选中槽的`boot_x`内容损坏时标失败，aux 7）、HAL |
 | 390 | 1 | `trial_left` | 剩余试启动次数，0–7 | 第一级（每次加载试启动版本之前减1）、HAL |
 | 391 | 1 | `trial_slot` | 登记时的目标槽：0=`_a`，1=`_b`，`0xFF`=不限 | 第一级、HAL |
 | 392 | 8 | `req_id` | 小端u64，最近一次被第一级采纳的登记文件的`id`；0=没有 | 第一级 |
@@ -252,7 +253,7 @@ id=<16位小写十六进制，不为全0>
 | `gk3.s1abi` | `1` | 以后扩展接口时据此判断 |
 | `gk3.ver` | 加载的版本目录名 | 与编译进来的版本不同时记一条日志、照常运行；传给Android `androidboot.gk3boot.dir` |
 | `gk3.trial` | `0` / `1` | `1`=这次是试启动版本（§4.5） |
-| `gk3.s1why` | 只在这次不是按记录直接加载时出现。逗号分隔，按发生顺序：`trial_missing`、`trial_exhausted`、`trial_nowrite`、`trial_load`、`trial_returned`、`no_cur`、`cur_load`、`cur_returned`、`pointer`、`scan` | 记`s2_fallback`事件（§3.5）；原样传给Android `androidboot.gk3boot.s1why`。不认识的项跳过、其余照用（以后的第一级可以新增原因）；空串或有空项时整个忽略 |
+| `gk3.s1why` | 只在这次不是按记录直接加载时出现。逗号分隔，按固定顺序（`gk3_s1why_format`的位序，与发生先后无关）：`trial_missing`、`trial_exhausted`、`trial_nowrite`、`trial_load`、`trial_returned`、`no_cur`、`cur_load`、`cur_returned`、`pointer`、`scan` | 记`s2_fallback`事件（§3.5）；原样传给Android `androidboot.gk3boot.s1why`。不认识的项跳过、其余照用（以后的第一级可以新增原因）；空串或有空项时整个忽略 |
 
 这是冻结的接口：以后的第一级必须能加载旧第二级，旧第一级也必须能加载新第二级。第二级没有收到`gk3.s1`时按"不经第一级"处理，其余几个键一并不认。
 
@@ -355,7 +356,7 @@ id=<16位小写十六进制，不为全0>
 
 ### 5.5 启动菜单
 
-**触发**：只在动作模式的正常入口上（不是观察模式、不是专用条目）、选槽之后、分派之前。开机时按着电源键再按音量键（任一）才显示：电源键没按着时只读一次电源键、不等待；按着时每10 ms读一次键，最多2秒，期间按下音量键即显示菜单，电源键先松开则立即继续启动。判定在`core/src/keys.c`（`gk3_keys_menu`，主机单测），读键在`efi/lib/gk3keys.c`：电源键与音量下经PwrOn协议，音量上经PmicGpio协议，找不到协议或读取出错时按"未按"处理。
+**触发**：只在动作模式的正常入口上（不是观察模式、不是专用条目）。读键在第二级一开始：画完开机Logo之后、找盘之前（`efi_main`的`menu_wanted`）；菜单本身在选槽之后、分派之前显示。开机时按着电源键再按音量键（任一）才显示：电源键没按着时只读一次电源键、不等待；按着时每10 ms读一次键，最多2秒，期间按下音量键即显示菜单，电源键先松开则立即继续启动。判定在`core/src/keys.c`（`gk3_keys_menu`，主机单测），读键在`efi/lib/gk3keys.c`：电源键与音量下经PwrOn协议，音量上经PmicGpio协议，找不到协议或读取出错时按"未按"处理。三个键的读数都用`gk3probe.pon`上机核对过：音量键12-09，电源键12-13。电源键读到的是实时电平，不是锁存值（只在按住期间为1）；同时按住电源键与音量下约3秒，没有引起复位或关机。
 
 **菜单项**（只列当时走得通的项；可用条件只在菜单要显示时计算）：
 
@@ -457,7 +458,7 @@ id=<16位小写十六进制，不为全0>
 - **Other systems**：`/init`在启动时挂载`efivarfs`（挂载点不在即不是EFI启动，不等待；uefisecapp晚于`/init`注册时每100 ms重试，最多5秒，仍失败只记日志），`gk3-fbi bli`报告外层的`LoaderFeatures`有bit1时才列出此项。选中后由`gk3-fastbootd --loader-menu`写入变量，成功则重启，外层显示菜单、不倒计时；写不进去时留在主菜单并显示原因，守护进程重新启动。
 - 变量的写法与HAL相同：文件已存在时先清除`FS_IMMUTABLE_FL`，再以一次`write()`写入"4字节属性 + 数据"，读回比对属性的低3位与数据，最后恢复`FS_IMMUTABLE_FL`。
 - `gk3-fbi bli`只读，打印一行`features=0x<十六进制> selected=<条目ID>`；`efivarfs`没有挂载时退出码为1。
-- 离开菜单回Android之前，`why=recovery`、`prompt_wipe`、`recovery_loop`的BCB由执行端清除；`why=wipe`只在用户明确拒绝擦除时清除。从执行端重启后经第二级预置的`LoaderEntryOneShot`回到Android条目（§5.7）。
+- 离开菜单回Android之前，`why=recovery`、`prompt_wipe`、`recovery_loop`的BCB由执行端清除；`why=wipe`只在用户明确拒绝擦除时清除。第二级交给执行端之前预置了`LoaderEntryOneShot`时，从执行端重启回到这个条目；没有预置（专用条目、外层不支持`ENTRY_ONESHOT`、写入失败等，§5.7）时外层启动自己的默认项。
 
 ### 6.4 Fastboot命令与安全守卫
 
@@ -510,10 +511,10 @@ make fbd-unit
 ### 8.2 UEFI、容器与QEMU端到端测试
 
 ```bash
-# gk3probe.efi：AAVMF + systemd-boot + NVMe下的只读探针（五个场景）
+# gk3probe.efi：AAVMF + systemd-boot + NVMe下的硬件探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省49个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
+# 第一级与第二级：QEMU端到端（缺省51个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
 bash scripts/test-boot.sh
 
 # gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各311项）
@@ -544,7 +545,7 @@ bash scripts/test-executor.sh all
 
 版本串由`scripts/version.sh`给出：HEAD正好是发布tag `vX.Y.Z`（预发布为`vX.Y.Z-rc.N`）时为`X.Y.Z`，其后的提交为`git describe`的形式（如`0.4.0-3-g0123456789ab`），工作树有未提交的改动时加`.dirty`。第一级与第二级的版本串相同（同一提交构建），进入`androidboot.bootloader=gk3boot-<版本>`、第一级的标记`gk3boot-stage1 <版本>`与ESP上的`EFI/gk3boot/<版本>/`。
 
-本版为0.4.0（tag `v0.4.0`）：两级加载（第一级ABI 1、记录版本块layout 1、登记文件格式1）、单一条目、启动菜单、`boot_x`损坏时换槽、执行端的Other systems，并删除了双系统功能（Windows由外层启动）。
+本版是0.4.0的预发布（最近的tag为`v0.4.0-rc.2`，正式版`v0.4.0`尚未打）：两级加载（第一级ABI 1、记录版本块layout 1、登记文件格式1）、单一条目、启动菜单、`boot_x`损坏时换槽、执行端的Other systems，并删除了双系统功能（Windows由外层启动）。
 
 `scripts/build-prebuilt.sh <输出目录>`先运行主机单测，再用与测试相同的arm64构建镜像编出`gk3boot.efi`、`gk3boot-stage1.efi`与`fastboot.img`，写入`version`，并核对两个EFI程序里的版本串：
 

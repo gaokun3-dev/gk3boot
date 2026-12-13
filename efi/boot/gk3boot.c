@@ -1446,7 +1446,7 @@ static void step_misc(void)
             break;
         }
         if (opt.action[0]) {
-            why = opt.action;               /* gk3boot-tools.conf：用户在 systemd-boot 菜单里选的，不看分派开关、不碰 BCB */
+            why = opt.action;               /* 专用条目：用户在外层菜单里选的，不看分派开关、不碰 BCB */
         } else if (pick == GK3_PICK_FASTBOOT) {
             why = "fastboot";
         } else if (opt.dispatch) {
