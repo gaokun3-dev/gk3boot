@@ -289,7 +289,7 @@ static void parse_s1(const char *opts)
     if (opt_get(opts, "gk3.s1why=", v, sizeof(v))) {
         uint16_t w = 0;
         if (gk3_strlen(v) + 1 >= sizeof(v) || gk3_s1why_parse(v, &w) != GK3_OK)
-            anomaly("s1: gk3.s1why=%s is not a list of known reasons; ignored", v);
+            anomaly("s1: gk3.s1why=%s is not a comma-separated list of reasons; ignored", v);
         else
             s1.why = w, gk3_memcpy(s1.why_s, v, gk3_strlen(v) + 1);
     }

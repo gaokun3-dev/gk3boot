@@ -3,8 +3,9 @@
 #   make -C efi                 → build/efi/{gk3boot,gk3boot-stage1,gk3probe,gk3probe-child,gk3-fake-*}.efi
 #                                  （gk3boot.efi 是第二级，gk3boot-stage1.efi 是装到 ESP 上 \EFI\gk3boot\gk3boot.efi 的第一级）
 #   make -C efi VERSION=<串>     探针里打印的版本（scripts/test-probe.sh 传 git 描述）
-#   make -C efi BOOT_VERSION=<串> gk3boot 的版本（进 androidboot.bootloader=gk3boot-<串>，
-#                                              只准 [A-Za-z0-9._+-]；scripts/test-boot.sh 传 scripts/version.sh 的版本串）
+#   make -C efi BOOT_VERSION=<串> gk3boot 的版本（进 androidboot.bootloader=gk3boot-<串> 与 ESP 上的版本目录名，
+#                                              规则同 gk3_s2_ver_ok，不合规时构建失败；scripts/test-boot.sh 传
+#                                              scripts/version.sh 的版本串）
 #
 # 工具链选 gnu-efi（Debian 包 gnu-efi 3.0.18）而不是 EDK2，理由见 README.md §8.3：
 # 一个包、一条 gcc 命令就能把 freestanding 的 libgk3core 原样链进来；EDK2 要 BaseTools + .inf/.dsc
@@ -79,8 +80,15 @@ $(B)/boot/%.o: $(GK3)/efi/boot/%.c $(LIB_HDR) $(GK3)/efi/boot/handoff.h $(GK3)/c
 	$(CC) $(CFLAGS) -I$(GK3)/efi/boot -I$(B)/boot -DGK3BOOT_VERSION='"$(BOOT_VERSION)"' \
 	    -DGK3BOOT_DISPATCH_DEFAULT=$(DISPATCH_DEFAULT) -c $< -o $@
 
-# 版本串变了就重编 gk3boot.c（版本进二进制，也进 cmdline）：.version 只在内容变时才换 mtime
+# 版本串变了就重编 gk3boot.c（版本进二进制，也进 cmdline）：.version 只在内容变时才换 mtime。
+# 版本串也是 ESP 上的目录名 EFI/gk3boot/<串>/：规则同 gk3_s2_ver_ok（core/src/s2.c），不合规的版本目录第一级永远
+# 不加载，构建时就拒绝。经环境变量读、不拼进 shell 命令：串里的引号等字符不会改变 shell 的语义
+export BOOT_VERSION
 $(B)/boot/.version: FORCE_BOOT_VERSION
+	@v=$$BOOT_VERSION; l=$$(printf '%s' "$$v" | tr 'A-Z' 'a-z'); \
+	case "$$l" in ""|.|..|gk3boot.efi|current|trial|log|probe|*.new|*[!a-z0-9._+-]*) v= ;; esac; \
+	[ -n "$$v" ] && [ $${#v} -le 63 ] || { echo "✗ BOOT_VERSION=$$BOOT_VERSION 不合规（gk3_s2_ver_ok：1–63 个" \
+	    "[A-Za-z0-9._+-]，不是 . .. gk3boot.efi current trial log probe，不以 .new 结尾，不分大小写）" >&2; exit 1; }
 	@mkdir -p $(dir $@)
 	@echo '$(BOOT_VERSION)' | cmp -s - $@ || echo '$(BOOT_VERSION)' > $@
 FORCE_BOOT_VERSION:

@@ -572,7 +572,8 @@ long gk3_s2req_format(const gk3_s2req *r, char *out, size_t cap);
 const char *gk3_s1why_name(unsigned bit);
 /* why → "trial_returned,no_cur,pointer"（逗号分隔、按位序；why 为 0 时是空串）。返回长度；放不下返回 -1。 */
 long gk3_s1why_format(uint16_t why, char *out, size_t cap);
-/* 上面的逆运算：每一项都必须是认识的名字，不许有空项；空串、不认识的项返回 GK3_EINVAL（*why 置 0）。 */
+/* 上面的逆运算，顺序不限。不认识的项跳过（以后的第一级可能新增原因）；空串、空项（含开头、结尾多一个逗号）返回
+ * GK3_EINVAL（*why 置 0）。 */
 gk3_err gk3_s1why_parse(const char *s, uint16_t *why);
 
 /* 第一级的 ABI（交给第二级的 LoadOptions 键，见 gk3_s1_loadopts）。第一级接口冻结：以后的第一级必须能加载旧第二级，
