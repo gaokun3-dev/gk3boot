@@ -325,7 +325,7 @@ id=<16位小写十六进制，不为全0>
    - `boot-quiescent`或未知的非空命令：清空BCB并记`bcb_dropped`，正常启动Android。
    - **首跑迁移（`gk3_rec_migrate`）**：分派开着而GK3记录没有`migrated`位时，`misc`里的历史BCB只清空、不执行，置`migrated`位并记`migrated`事件（清掉的BCB另记`bcb_dropped`），防止升级之前遗留的`--wipe_data`在升级后意外触发擦除。
    - 分派关着时只记录看到的BCB（`bcb_ignored`，同一份只记一次），不消费。
-5. **进执行端的其他情形**：两槽都不可启动（`why=noslot`）、合并中不许换槽（`why=merging`）、已确认的槽连续`GK3_BOOTLOOP_THRESHOLD`次没有开机完成（`why=bootloop`）。执行端缺失或读不出时记日志、照常启动Android，不消费BCB；`noslot`、`merging`时Android也无法启动，fail-open。用户自己选的执行端（启动菜单的刷机模式、`gk3.action`专用条目）不可用时同样fail-open，不改启动Android；BCB与`bootloop`不在此列：BCB不消费，fail-open会在每次开机重现。进执行端的那一次不扣`tries`、不加`boot_streak`。
+5. **进执行端的其他情形**：两槽都不可启动（`why=noslot`）、合并中不许换槽（`why=merging`）、已确认的槽连续`GK3_BOOTLOOP_THRESHOLD`次没有开机完成（`why=bootloop`）。执行端缺失或读不出时记日志、照常启动Android，不消费BCB；`noslot`、`merging`时Android也无法启动，fail-open。用户自己选的执行端（启动菜单的刷机模式、`gk3.action`专用条目）不可用时同样fail-open，不改启动Android，试启动版本上这也把试启动标成失败（§5.6第2步，`fastboot.img`属于版本目录）；BCB与`bootloop`不在此列：BCB不消费，fail-open会在每次开机重现。进执行端的那一次不扣`tries`、不加`boot_streak`。
 6. **`boot_x`是否带recovery（`gk3_ramdisk_scan`）**：ROM以`BOARD_USES_RECOVERY_AS_BOOT`构建时，`boot_x`的ramdisk就是recovery的ramdisk，正常启动用的文件位于其中的`first_stage_ramdisk/`。first stage init只在cmdline带`androidboot.force_normal_boot=1`时切入该目录启动Android，否则进入recovery；旧结构的ramdisk没有这个目录，带上该参数反而无法启动。按AOSP的约定，`boot_x`自身的cmdline不含这个参数，由引导程序决定是否添加。第二级因此解压ramdisk、查看文件名：
    - 正常启动只看`first_stage_ramdisk/`，有则追加该参数（与first stage init的判据相同）。
    - recovery类请求还要求根目录下有`system/bin/recovery`，两者都有才交给recovery，否则照旧进执行端。
