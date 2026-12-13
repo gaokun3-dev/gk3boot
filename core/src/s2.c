@@ -335,12 +335,14 @@ gk3_err gk3_s1why_parse(const char *s, uint16_t *why)
         unsigned b;
         while (s[n] && s[n] != ',')
             n++;
+        if (!n)
+            return GK3_EINVAL;           /* 空项 */
         for (b = 0; b < GK3_S1W_COUNT; b++)
             if (gk3_strnlen(kWhy[b], 32) == n && !gk3_memcmp(kWhy[b], s, n))
                 break;
-        if (b == GK3_S1W_COUNT)
-            return GK3_EINVAL;           /* 不认识的项，或空项 */
-        w |= (uint16_t)(1u << b);
+        /* 不认识的项跳过：第一级冻结在先，以后的第一级可能新增原因，旧第二级仍要用上其余几项 */
+        if (b < GK3_S1W_COUNT)
+            w |= (uint16_t)(1u << b);
         s += n;
         if (*s == ',' && !*++s)
             return GK3_EINVAL;           /* 结尾多一个逗号 */
