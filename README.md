@@ -90,7 +90,7 @@ efi        /EFI/gk3boot/gk3boot.efi
 ```
 
 - 不写`options`：第二级需要的一切由第一级与第二级自己决定。条目里给出的`options`由第一级原样转交第二级（§4.3），只用于调试与测试。
-- 条目ID：systemd-boot下为`gk3-android.conf`，Visor下为`gk3-android`。第二级、执行端与HAL都不构造ID、也不拿它和写死的名字比较，需要时一律取外层写入的`LoaderEntrySelected`；撤销预置的`LoaderEntryOneShot`之前只拿它与`LoaderEntrySelected`（第二级另与这次写下的值）比较（§5.7）。
+- 条目ID：systemd-boot下为`gk3-android.conf`，Visor下为`gk3-android`。第二级、执行端与HAL都不构造ID、也不拿它和写死的名字比较，需要时一律取外层写入的`LoaderEntrySelected`（例外：从0.3.0布局迁移后的第一次开机，HAL的迁移清理删掉了`LoaderEntrySelected`所指的旧条目时，在`LoaderEntries`里找`gk3-android.conf`或`gk3-android`，之后回到Android改用它，见设备树`boot_control/Bli.cpp`的`BliSelfRemovedIf`）；撤销预置的`LoaderEntryOneShot`之前只拿它与`LoaderEntrySelected`（第二级另与这次写下的值）比较（§5.7）。
 - systemd-boot下，没有`LoaderEntryDefault`、`loader.conf`也没有能匹配的`default`行时，默认项是排在最前的条目；`0gk3`排在字母开头的`sort-key`之前，所以默认仍是Android。
 
 ### 2.3 从0.3.0布局迁移
