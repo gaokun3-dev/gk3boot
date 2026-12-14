@@ -496,7 +496,7 @@ HAL经已挂载的`efivarfs`读写BLI变量；ROM里的`ro.boot.gk3boot.*`来自
 ### 8.1 宿主单元测试
 
 ```bash
-# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 907条断言，含按键判定、第二级版本块与第一级的决定）
+# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 933条断言，含按键判定、第二级版本块、第一级的决定与EC开机看门狗）
 make check
 
 # gk3-misc init与子命令的独立校验
