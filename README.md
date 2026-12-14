@@ -450,7 +450,7 @@ id=<16位小写十六进制，不为全0>
 |---|---|
 | `--wipe-data` | `0`=已擦除并清空BCB；`3`=免确认的条件不成立，需在界面二次确认（随后调用`--wipe-data --confirm`）；`4`=被VAB守卫拒绝；`5`=I/O错误或盘的唯一性校验失败 |
 | `--clear-bcb` | `0`=BCB已清空（写后读回）；`5`=同上 |
-| `--loader-menu` | `0`=已写入`LoaderConfigTimeoutOneShot=menu-force`；`5`=写不进去（stdout写明原因）；`142`=5秒内没有结束，被`SIGALRM`结束（同`--clear-oneshot`），`/init`按写不进去处理。不碰盘 |
+| `--loader-menu` | `0`=已写入`LoaderConfigTimeoutOneShot=menu-force`；`5`=写不进去（stdout写明原因）；`142`=5秒内没有结束，被`SIGALRM`结束（同`--clear-oneshot`），`/init`按写不进去处理；调用较慢、超过5秒才完成时变量可能已写入，下次重启时外层显示一次不倒计时的菜单。不碰盘 |
 | `--clear-oneshot` | `0`=`LoaderEntryOneShot`等于`LoaderEntrySelected`、已删除（unlink之后再确认不在），或不需要删除（没有`LoaderEntryOneShot`、没有`LoaderEntrySelected`、两者不同）；`5`=读不了或删不掉；`142`=5秒内没有结束，被`SIGALRM`结束（这时`LoaderEntryOneShot`可能已删除；uefisecapp的调用本身卡住时无法结束，见§5.7）。`/init`在每次关机之前调用、最多等6秒（§5.7），返回非0或没等到时只记日志，照常关机。不碰盘 |
 
 ### 6.3 主菜单

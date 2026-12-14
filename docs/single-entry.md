@@ -164,9 +164,9 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 - 菜单要显示时才启动华为触摸，用触摸屏自己的那个 AbsolutePointer；
 - 本机 `GetState` 没有新数据也返回成功（见附节），Visor 原来"读到成功就一直读"的循环会卡死整个菜单，改成状态不变就停。
 
-实测：sd-boot `timeout menu-hidden`、默认项指向 Visor，Visor `autoboot=1`。不按键时 Visor 在 0.14 s 交给 gk3boot；开机后按住音量下，Visor 显示菜单，触摸在菜单出现前已启动好（GUI 初始化约 0.7 s，只在显示菜单时发生）；音量键、电源键、触摸都能用。
+实测：sd-boot `timeout menu-hidden`、默认项指向 Visor，Visor `autoboot=1`。不按键时 Visor 在 0.14 s 交给 gk3boot；开机后按住音量下，Visor 显示菜单，触摸在菜单出现前已启动好（GUI 初始化约 0.7 s，只在显示菜单时发生）；音量键、电源键、触摸都能用。fork 现已改为菜单第一帧画出后才启动触摸，菜单出现约 0.6 s 后可用。
 
-要注意的 Visor 行为：默认的 `selfheal` 会新建 `Boot####` 并改写 `BootOrder`，本机要写 `selfheal=0`；`boot.conf` 写了 `timeout` 就忽略 NVRAM 的 `LoaderConfigTimeout`。12-09 时 `LoaderConfigTimeoutOneShot=menu-force` 只改 timeout、压不住 `autoboot=1`，fork 里已改成由 timeout 变量决定是否显示菜单（1cb1acd，经 938b2ca 合入），`menu-force` 现在优先于 `autoboot`。条目 ID：BLS 条目取 `.conf` 文件名的主干（`gk3-android.conf` → `gk3-android`，systemd-boot 下则带 `.conf`），自动发现的 Windows 启动管理器固定为 `windows-boot-manager`。
+要注意的 Visor 行为：原版默认的 `selfheal` 会新建 `Boot####` 并改写 `BootOrder`，本机要写 `selfheal=0`（fork 已把它与 `restore_fallback` 的缺省都改为 0）；`boot.conf` 写了 `timeout` 就忽略 NVRAM 的 `LoaderConfigTimeout`。12-09 时 `LoaderConfigTimeoutOneShot=menu-force` 只改 timeout、压不住 `autoboot=1`，fork 里已改成由 timeout 变量决定是否显示菜单（1cb1acd，经 938b2ca 合入），`menu-force` 现在优先于 `autoboot`。条目 ID：BLS 条目取 `.conf` 文件名的主干（`gk3-android.conf` → `gk3-android`，systemd-boot 下则带 `.conf`），自动发现的 Windows 启动管理器固定为 `windows-boot-manager`。
 
 ### ④ 黑屏时长
 
