@@ -1,10 +1,10 @@
 // 逐字节对拍：把 hardware/interfaces（1a56e38）真正的 libboot_control.cpp 编进来（垫片见 shim/），
 // 和 libgk3core 的 BCAB 原语在同一份 misc 镜像上跑同样的随机操作序列，每步比较 misc+2048 的 32 字节。
 //
-// 被测的上游函数：BootControl::Init（含 CRC 坏时 InitDefaultBootloaderControl，:195-242 / :115-182）、
-// SetActiveBootSlot（:282-314）、MarkBootSuccessful（:252-262）、SetSlotAsUnbootable（:316-330）、
-// GetSnapshotMergeStatus → GetMiscVirtualAbMergeStatus（:422-440）。
-// 另外直接用上游头文件里的位域结构体核对布局（boot_control_definition.h:62-107）。
+// 被测的上游函数：BootControl::Init（含 CRC 坏时 InitDefaultBootloaderControl）、
+// SetActiveBootSlot、MarkBootSuccessful、SetSlotAsUnbootable、
+// GetSnapshotMergeStatus → GetMiscVirtualAbMergeStatus。
+// 另外直接用上游头文件里的位域结构体核对布局（boot_control_definition.h 的 slot_metadata 与 bootloader_control）。
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -23,7 +23,7 @@
 
 #include "gk3core.h"
 
-// libboot_control.cpp:75-78 定义了它但头文件没声明
+// libboot_control.cpp 定义了 BootloaderControlLECRC 但头文件没声明
 namespace android {
 namespace bootable {
 uint32_t BootloaderControlLECRC(const bootloader_control *boot_ctrl);
@@ -187,7 +187,7 @@ static void differential(const std::string &dir)
             CHECKQ(r1 == (r2 == GK3_OK), "op %u slot %u 返回值不同", op, slot);
             read_bc(theirs);
             CHECKQ(!memcmp(mine, theirs, 32), "op %u slot %u 之后字节不同", op, slot);
-            // 上游的查询 vs 我们的解码（IsSlotBootable :332-342 = tries!=0；IsSlotMarkedSuccessful :344-354）
+            // 上游的查询 vs 我们的解码（IsSlotBootable = tries!=0；IsSlotMarkedSuccessful = successful && tries）
             for (unsigned i = 0; i < 2; i++) {
                 gk3_slot_info s;
                 gk3_bcab_get_slot(mine, i, &s);
@@ -218,7 +218,7 @@ int main()
     const char *dir = mkdtemp(tmpl);
     if (!dir) return 2;
     g_misc = std::string(dir) + "/misc";
-    // InitDefaultBootloaderControl 靠 stat "<misc 所在目录>/boot_a…_d" 数槽（:128-156）
+    // InitDefaultBootloaderControl 靠 stat "<misc 所在目录>/boot_a…_d" 数槽
     for (const char *n : {"/misc", "/boot_a", "/boot_b"}) {
         int fd = open((std::string(dir) + n).c_str(), O_CREAT | O_WRONLY, 0600);
         close(fd);

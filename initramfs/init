@@ -197,9 +197,9 @@ has_downstream() {
 }
 
 ROLE_LAST_WRITE=-100
-# 要 device。启动时已经是 device（patch 0012 之后冷启动默认就是）就不写；不是才写，
+# 要 device。启动时已经是 device（usb0 在设备树里设为 OTG，冷启动默认就是）就不写；不是才写，
 # 之后每 10 秒最多再写一次（UCSI 插拔可能把它改回 host）。
-# 不 unbind / rebind dwc3（patch 0012:13）。
+# 不 unbind / rebind dwc3：控制器断电会让整机复位。
 role_reconcile() {
     local r t
     [ -e "$GK3_ROLE" ] || return 0
@@ -226,7 +226,7 @@ gadget_setup() {
     mount -t configfs none /sys/kernel/config 2>/dev/null
     [ -d /sys/kernel/config/usb_gadget ] || { log "gadget: no usb_gadget in configfs (USB_CONFIGFS missing?)"; return 1; }
     mkdir -p "$G" || return 1
-    # 18D1:4EE0 = Google fastboot（refs/aosp-build/target/product/base_vendor.mk:33-35），
+    # 18D1:4EE0 = Google fastboot（refs/aosp-build/target/product/base_vendor.mk 的 ro.recovery.usb.vid / ro.recovery.usb.fastboot.pid），
     # 主机端的 fastboot 按接口 0xff/0x42/0x03 认（描述符由 gk3-fastbootd 写进 ep0）。
     echo 0x18d1 > "$G/idVendor"
     echo 0x4ee0 > "$G/idProduct"

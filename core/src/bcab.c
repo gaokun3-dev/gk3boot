@@ -1,8 +1,8 @@
 /* libgk3core：bootloader_control（misc 偏移 2048，32 字节）与选槽。
  *
- * 布局：hardware/interfaces boot/1.1/default/boot_control/include/private/boot_control_definition.h:59-107
- * （1a56e38；crDroid 树 2026-10-05 已核对一致）。那里用的是 packed 位域；这里按字节和位号显式读写，
- * 位号取 GBL libgbl/src/slots/android.rs:77-87（每槽 u16）与 :146-153（控制位 u16，跨字节 9–10），
+ * 布局：hardware/interfaces boot/1.1/default/boot_control/include/private/boot_control_definition.h 的
+ * struct bootloader_control（1a56e38；crDroid 树 2026-10-05 已核对一致）。那里用的是 packed 位域；这里按字节和位号显式读写，
+ * 位号取 GBL libgbl/src/slots/android.rs 的 SlotMetaData（每槽 u16）与 ControlBits（控制位 u16，跨字节 9–10），
  * 并用实机 misc（CRC 67 dd c3 20）和 test_upstream.cpp（编译真正的 libboot_control.cpp）逐字节对拍。
  *
  * 写的语义一律照 libboot_control.cpp，不照 GBL（GBL 的 set_active 写 7/7/6）。 */
@@ -63,16 +63,16 @@ void gk3_bcab_set_slot(uint8_t bc[32], unsigned slot, const gk3_slot_info *in)
     gk3_put_le16(p, v);
 }
 
-/* —— libboot_control 原语。HAL 先 Load 再改再 Save（:97-113），Save 时重算 CRC；
- *    不管读进来的 CRC 对不对 —— Init 时 CRC 坏才会重建（:228-234）。这里同样不查。 */
+/* —— libboot_control 原语。HAL 先 Load 再改再 Save（UpdateAndSaveBootloaderControl），Save 时重算 CRC；
+ *    不管读进来的 CRC 对不对 —— Init 时 CRC 坏才会重建（BootControl::Init）。这里同样不查。 */
 
 gk3_err gk3_bcab_set_active(uint8_t bc[32], unsigned slot, unsigned current_slot)
 {
     unsigned n = gk3_bcab_nb_slot(bc);
     gk3_slot_info s;
     if (slot >= GK3_BCAB_MAX_SLOTS || slot >= n)
-        return GK3_EINVAL;                               /* :283-286 */
-    for (unsigned i = 0; i < n; i++) {                   /* :294-299 */
+        return GK3_EINVAL;                               /* 同上游：无效槽号返回 false */
+    for (unsigned i = 0; i < n; i++) {                   /* 其他槽 ≥ kActivePriority 的降到 kActivePriority - 1 */
         if (i == slot)
             continue;
         gk3_bcab_get_slot(bc, i, &s);
@@ -82,9 +82,9 @@ gk3_err gk3_bcab_set_active(uint8_t bc[32], unsigned slot, unsigned current_slot
         }
     }
     gk3_bcab_get_slot(bc, slot, &s);
-    s.priority = GK3_ACTIVE_PRIORITY;                    /* :303-304 */
+    s.priority = GK3_ACTIVE_PRIORITY;                    /* kActivePriority / kActiveTries */
     s.tries = GK3_ACTIVE_TRIES;
-    if (slot != current_slot)                            /* :311 */
+    if (slot != current_slot)                            /* 同上游：只在换槽时清 */
         s.verity_corrupted = false;
     gk3_bcab_set_slot(bc, slot, &s);
     gk3_bcab_update_crc(bc);
@@ -97,8 +97,8 @@ gk3_err gk3_bcab_mark_successful(uint8_t bc[32], unsigned slot)
     if (slot >= GK3_BCAB_MAX_SLOTS)
         return GK3_EINVAL;
     gk3_bcab_get_slot(bc, slot, &s);
-    s.successful = true;                                 /* :256 */
-    s.tries = 1;                                         /* :260 */
+    s.successful = true;                                 /* successful_boot = 1 */
+    s.tries = 1;                                         /* tries_remaining = 1 */
     gk3_bcab_set_slot(bc, slot, &s);
     gk3_bcab_update_crc(bc);
     return GK3_OK;
@@ -108,9 +108,9 @@ gk3_err gk3_bcab_set_unbootable(uint8_t bc[32], unsigned slot)
 {
     gk3_slot_info s;
     if (slot >= GK3_BCAB_MAX_SLOTS || slot >= gk3_bcab_nb_slot(bc))
-        return GK3_EINVAL;                               /* :317-320 */
+        return GK3_EINVAL;                               /* 同上游：无效槽号返回 false */
     gk3_bcab_get_slot(bc, slot, &s);
-    s.successful = false;                                /* :327-328 */
+    s.successful = false;                                /* successful_boot 与 tries_remaining 都清零 */
     s.tries = 0;
     gk3_bcab_set_slot(bc, slot, &s);
     gk3_bcab_update_crc(bc);
@@ -120,15 +120,15 @@ gk3_err gk3_bcab_set_unbootable(uint8_t bc[32], unsigned slot)
 void gk3_bcab_init_default(uint8_t bc[32], unsigned current_slot, unsigned nb_slot)
 {
     static const char suf[4][3] = {"_a", "_b", "_c", "_d"};
-    gk3_memset(bc, 0, 32);                               /* :116 */
-    if (current_slot < GK3_BCAB_MAX_SLOTS)               /* :119-121 */
+    gk3_memset(bc, 0, 32);                               /* 同上游：先整体清零 */
+    if (current_slot < GK3_BCAB_MAX_SLOTS)               /* slot_suffix = 当前槽 */
         gk3_memcpy(bc, suf[current_slot], 2);
     gk3_put_le32(bc + OFF_MAGIC, GK3_BCAB_MAGIC);
     bc[OFF_VERSION] = GK3_BCAB_VERSION;
     if (nb_slot > GK3_BCAB_MAX_SLOTS)
         nb_slot = GK3_BCAB_MAX_SLOTS;
     gk3_put_le16(bc + OFF_CTRL, (uint16_t)(nb_slot & 7)); /* recovery_tries=0、merge_status=0 */
-    for (unsigned i = 0; i < GK3_BCAB_MAX_SLOTS; i++) {  /* :158-178 */
+    for (unsigned i = 0; i < GK3_BCAB_MAX_SLOTS; i++) {  /* 每槽 priority 7 / kDefaultBootAttempts，当前槽算成功 */
         gk3_slot_info s = {0, 0, false, false};
         if (i < nb_slot) {
             s.priority = 7;
@@ -138,7 +138,7 @@ void gk3_bcab_init_default(uint8_t bc[32], unsigned current_slot, unsigned nb_sl
             s.successful = true;
         gk3_bcab_set_slot(bc, i, &s);
     }
-    gk3_bcab_update_crc(bc);                             /* :181 */
+    gk3_bcab_update_crc(bc);                             /* crc32_le */
 }
 
 void gk3_bcab_init_install(uint8_t bc[32], unsigned slot)
@@ -179,10 +179,10 @@ void gk3_select_slot(uint8_t bc[32], unsigned hint, uint8_t merge_status, gk3_se
     }
     gk3_bcab_get_slot(bc, 0, &s[0]);
     gk3_bcab_get_slot(bc, 1, &s[1]);
-    /* active = priority 最高的槽，同分取 _a（GetActiveBootSlot :264-280 的口径，平局按 GBL rank） */
+    /* active = priority 最高的槽，同分取 _a（GetActiveBootSlot 的口径，平局按 GBL rank） */
     active = s[1].priority > s[0].priority ? 1 : 0;
     out->active = active;
-    /* GBL get_boot_target（android.rs:295-305）：可启动的槽里 max_by (priority, -suffix) */
+    /* GBL get_boot_target（android.rs）：可启动的槽里 max_by (priority, -suffix) */
     for (int i = 0; i < 2; i++) {
         if (!gk3_slot_bootable(&s[i]))
             continue;
@@ -203,7 +203,7 @@ void gk3_select_slot(uint8_t bc[32], unsigned hint, uint8_t merge_status, gk3_se
     out->slot = (unsigned)best;
     out->fallback = (unsigned)best != active;
     out->tries_before = out->tries_after = s[best].tries;
-    /* mark_boot_attempt（android.rs:343-355）：Retriable 扣 1，Successful 不扣 */
+    /* mark_boot_attempt（android.rs）：Retriable 扣 1，Successful 不扣 */
     if (!s[best].successful) {
         s[best].tries--;                                 /* bootable 且未成功 ⇒ tries ≥ 1 */
         gk3_bcab_set_slot(bc, (unsigned)best, &s[best]);

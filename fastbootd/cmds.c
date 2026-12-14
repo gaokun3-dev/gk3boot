@@ -4,8 +4,9 @@
  *   · 只经 fb_part_write / fb_misc_write（白名单 + 越界检查都在 disk.c）；
  *   · 写前：重读主 GPT 核对没变（fb_disk_recheck），INFO 打出"盘型号 + 分区名 + 分区号 + PARTUUID + 起止 LBA"；
  *   · 写后：fsync + 丢缓存，再逐字节读回比对（raw / sparse / 擦除都一样）；
- *   · VAB 守卫照上游 fastbootd（fastboot/device/commands.cpp:72-88、:351-368）：SNAPSHOTTED / MERGING 时不许
- *     擦写 userdata / metadata；MERGING 时不许 set_active、不许整块刷 super。
+ *   · VAB 守卫照上游 fastbootd（fastboot/device/commands.cpp 的 IsSnapshotUpdateInProgress、
+ *     IsProtectedPartitionDuringMerge 与 SetActiveHandler）：SNAPSHOTTED / MERGING 时不许擦写 userdata / metadata；
+ *     MERGING 时不许 set_active、不许整块刷 super。
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -26,7 +27,7 @@ const char *fb_merge_name(uint8_t st)
     switch (st) {
     case GK3_MERGE_SNAPSHOTTED: return "snapshotted";
     case GK3_MERGE_MERGING: return "merging";
-    default: return "none";     /* NONE / UNKNOWN / CANCELLED：同上游 GetSnapshotUpdateStatus（variables.cpp:464-487） */
+    default: return "none";     /* NONE / UNKNOWN / CANCELLED：同上游 GetSnapshotUpdateStatus（variables.cpp） */
     }
 }
 
@@ -265,7 +266,7 @@ static int do_set_active(fb_ctx *c, unsigned slot, bool from_flash)
     if (e)
         REFUSE("bootloader_control in misc is invalid (%s); boot Android once so the boot HAL rebuilds it", gk3_strerror(e));
     st = fb_vab_status();
-    /* ① MERGING 时不换槽（commands.cpp:351-356） */
+    /* ① MERGING 时不换槽（commands.cpp 的 SetActiveHandler） */
     if (st == GK3_MERGE_MERGING)
         REFUSE("Cannot change slots while a snapshot update is in progress (merging) — boot Android once to let it finish");
     /* ② boot_x 是完整可校验的 boot.img（gk3boot 从分区启动，坏的切过去也起不来） */
@@ -285,7 +286,7 @@ static int do_set_active(fb_ctx *c, unsigned slot, bool from_flash)
     /* 不看 ESP：新布局没有 ESP 副本；迁移期间两槽的旧入口条目都经第一级、由第二级按 BCAB 选槽，
      * 直连条目只是迁移完成之前额外保留的启动路径。loader.conf 的 default 也不改：默认项归外层与 Android 里的设置管。 */
     if (st == GK3_MERGE_SNAPSHOTTED)
-        fb_info(c, "Changing the active slot with a snapshot applied may cancel the update.");   /* commands.cpp:363-366 */
+        fb_info(c, "Changing the active slot with a snapshot applied may cancel the update.");   /* 同 commands.cpp 的 SetActiveHandler */
 
     memcpy(nb, bc, 32);
     gk3_bcab_set_active(nb, slot, cur);
@@ -365,7 +366,7 @@ static void post_super(fb_ctx *c)
         if (G.cancel_requested) {
             uint8_t vab[64];
             memcpy(vab, misc + GK3_MISC_SYSTEM_OFF, 64);
-            vab[5] = GK3_MERGE_NONE;      /* merge_status，bootloader_message.h:88-94 */
+            vab[5] = GK3_MERGE_NONE;      /* merge_status，bootloader_message.h 的 misc_virtual_ab_message */
             if (fb_misc_write(&G.disk, GK3_MISC_SYSTEM_OFF, vab, 64))
                 fb_info(c, "WARNING: could not reset the virtual A/B status in misc: %s", strerror(errno));
             else if (fb_part_zero_verify(&G.disk, FB_P_METADATA, 0, G.disk.p[FB_P_METADATA].size))
@@ -525,7 +526,7 @@ static void cmd_erase(fb_ctx *c, const char *name)
         return;
     }
     if (update_in_progress()) {
-        fb_fail(c, "Cannot erase %s while a snapshot update is in progress", fb_part_names[pi]);   /* commands.cpp:233-236 */
+        fb_fail(c, "Cannot erase %s while a snapshot update is in progress", fb_part_names[pi]);   /* 同 commands.cpp 的 EraseHandler */
         return;
     }
     if (fb_erase_part(c, pi))
@@ -539,7 +540,7 @@ static void cmd_erase(fb_ctx *c, const char *name)
  * 守护进程不调 reboot(2)：收尾后以退出码把意图交给 /init（fbd.h 的 FB_EXIT_*）。
  *   gk3.dispatch=1（拉起本执行端的 gk3boot 会消费 BCB）：reboot-bootloader / -fastboot / -recovery 照 init 的写法写 BCB，
  *     然后冷重启 —— 走与 adb reboot bootloader 完全相同的路（gk3boot 分派回执行端），刷过的 boot_x 也真的换上了；
- *   否则（分派关着、或执行端是从别的路进来的）：BCB 写了也没人消费，还会堵住 init 的写入通道（reboot.cpp:923-937）
+ *   否则（分派关着、或执行端是从别的路进来的）：BCB 写了也没人消费，还会堵住 init 的写入通道（reboot.cpp 的 CommandIsPresent）
  *     ⇒ 不写，原地重起 fastboot（软重新枚举）/ 原地切到菜单。写不了 BCB（没有可信的 misc）时同样原地。 */
 
 /* 返回 -1 = 已回 FAIL；0 = BCB 已写好或保留（冷重启）；1 = 没写（原地） */
@@ -567,7 +568,7 @@ static int bcb_update(fb_ctx *c, fb_reboot_kind k)
     memcpy(bcb, misc, sizeof(bcb));
     gk3_bcb_classify(bcb, &bi);
     if (k == FB_RB_BOOTLOADER || k == FB_RB_RECOVERY) {
-        /* init 的写法（reboot.cpp:915-937、bootloader_message.cpp:234-246）：command 已有内容就不动 */
+        /* init 的写法（reboot.cpp 的 HandlePowerctlMessage、bootloader_message.cpp 的 write_reboot_bootloader）：command 已有内容就不动 */
         if (bi.command[0] || !bi.command_terminated) {
             fb_info(c, "BCB already holds '%s' — kept (as Android's init would)", bi.command);
             return 0;
@@ -665,7 +666,7 @@ void fb_entry(void)
     case GK3_BCB_FASTBOOT:
     case GK3_BCB_RECOVERY:
         /* 已经在执行端里了，这类请求就算满足了：整份清掉（= fastbootd 进入时的 clear_bootloader_message，
-         * fastboot/fastboot.cpp:96），否则 fastboot reboot 之后又被 gk3boot 送回来 */
+         * fastboot/fastboot.cpp 的 StartFastboot），否则 fastboot reboot 之后又被 gk3boot 送回来 */
         gk3_bcb_clear(bcb);
         if (fb_misc_write(&G.disk, GK3_MISC_BCB_OFF, bcb, sizeof(bcb)))
             snprintf(G.entry_note, sizeof(G.entry_note), "BCB '%s' (%s) could NOT be cleared: %s", bi.command,

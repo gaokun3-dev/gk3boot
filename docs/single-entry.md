@@ -38,7 +38,7 @@ UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启�
                  └── 无法恢复时：屏显原因并返回 systemd-boot 菜单
 ```
 
-**保留 systemd-boot，但不再让它做选择。** 固件只认 `EFI/BOOT/BOOTAA64.EFI`，systemd-boot 留着当启动器和"更多启动项"菜单。`menu-hidden` 不行：它在启动时读 100 ms 按键，开机时按住的音量键会在这里被读走、弹出 systemd-boot 自己的菜单（第 8 节 ⑥）；`menu-disabled` 不读按键（`refs/systemd-v257/src/boot/boot.c:2923-2925`），而入口返回后照样显示菜单（`:2974-2975`），"更多启动项"不受影响。
+**保留 systemd-boot，但不再让它做选择。** 固件只认 `EFI/BOOT/BOOTAA64.EFI`，systemd-boot 留着当启动器和"更多启动项"菜单。`menu-hidden` 不行：它在启动时读 100 ms 按键，开机时按住的音量键会在这里被读走、弹出 systemd-boot 自己的菜单（第 8 节 ⑥）；`menu-disabled` 不读按键（`refs/systemd-v257/src/boot/boot.c` 的 `run()`），而入口返回后照样显示菜单（同一函数中 `image_start()` 返回后置 `menu = true`），"更多启动项"不受影响。
 
 **Windows 由 gk3boot 直接链式加载。** 用户装我们的系统的前提就是关掉 BitLocker，启动链度量变了也无妨。这样默认 Windows 的用户也经 gk3boot，按住音量键同样能进菜单，而且不用为"转去 Windows"多走一次固件自检。默认系统因此要从 `LoaderEntryDefault`（systemd-boot 自己会读、会直接启动 Windows）挪进 GK3 记录，由 gk3boot 读；Android 里"重启到 Windows"同样改成写 GK3 记录的 `next=windows`、由 gk3boot 链式加载。本机固件拉得起 bootmgfw 已实测（第 8 节 ⑧）。
 
@@ -133,7 +133,7 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 
 ### ③ 隐藏 systemd-boot 菜单后用按键呼出
 
-`timeout menu-hidden` 下：不按键时直接进 Android，Logo 一直停到内核接管；**看到 Logo 后按住音量下，叫不出菜单**，也没有触发固件自己的任何功能。原因是 systemd-boot 只在启动时等 100 ms 读一次按键事件（`refs/systemd-v257/src/boot/boot.c:2929`），而按下的那一个事件早在它之前就被消耗了。实际上要恰好在这 100 ms 里按下才行，做不到；Logo 期间连按要试好几次开机才能撞上一次。同理，Logo 期间按下的键也留不到 gk3boot 读，按键事件做不了呼出方式。
+`timeout menu-hidden` 下：不按键时直接进 Android，Logo 一直停到内核接管；**看到 Logo 后按住音量下，叫不出菜单**，也没有触发固件自己的任何功能。原因是 systemd-boot 只在启动时等 100 ms 读一次按键事件（`refs/systemd-v257/src/boot/boot.c` 的 `run()` 中 `console_key_read(&key, 100 * 1000)`），而按下的那一个事件早在它之前就被消耗了。实际上要恰好在这 100 ms 里按下才行，做不到；Logo 期间连按要试好几次开机才能撞上一次。同理，Logo 期间按下的键也留不到 gk3boot 读，按键事件做不了呼出方式。
 
 ### ⑤ PMIC 上音量键的电平可以直接读
 

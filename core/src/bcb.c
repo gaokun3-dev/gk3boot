@@ -1,12 +1,12 @@
-/* libgk3core：BCB（misc 偏移 0 的 bootloader_message，bootloader_message.h:67-84）。
+/* libgk3core：BCB（misc 偏移 0 的 bootloader_message，bootloader_message.h）。
  *
  * 写者与格式：
- *   adb reboot bootloader  → command="bootonce-bootloader"（bootloader_message.cpp:234-245）
+ *   adb reboot bootloader  → command="bootonce-bootloader"（bootloader_message.cpp 的 write_reboot_bootloader）
  *   adb reboot fastboot    → "boot-recovery" + "recovery\n--fastboot\n"（init/reboot.cpp）
  *   设置 → 清除所有数据     → "boot-recovery" + "recovery\n--wipe_data\n--reason=…\n--locale=…\n"
- *                             （RecoverySystem.java:979-988）
- *   RescueParty            → "boot-recovery" + "--prompt_and_wipe_data" + --reason/--locale（:1230-1234）
- *   recovery 字段的拼法见 update_bootloader_message_in_struct（bootloader_message.cpp:214-232）。
+ *                             （RecoverySystem.java 的 rebootWipeUserData）
+ *   RescueParty            → "boot-recovery" + "--prompt_and_wipe_data" + --reason/--locale（rebootPromptAndWipeUserData）
+ *   recovery 字段的拼法见 update_bootloader_message_in_struct（bootloader_message.cpp）。
  *
  * 分类从严：只认得出"纯粹"的 fastboot / wipe / prompt_wipe；带了任何不认识的参数
  * （--update_package、--sideload、两种动作同时出现……）一律归 RECOVERY，交给执行端菜单让人决定，

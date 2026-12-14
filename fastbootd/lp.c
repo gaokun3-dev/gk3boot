@@ -1,13 +1,16 @@
 /* gk3-fastbootd：super 的 LP 元数据（只读）+ SHA-256。
  *
  * 布局（refs/lineage-system-core/fs_mgr/liblp/）：
- *   include/liblp/metadata_format.h:32-43   几何区魔数 0x616c4467、几何区 4096 字节、头魔数 0x414C5030、major 10、minor 0–2
- *   :116-144  LpMetadataGeometry：magic / struct_size / checksum[32] / metadata_max_size / metadata_slot_count / logical_block_size
- *   :182-236  LpMetadataHeader：magic / major u16 / minor u16 / header_size / header_checksum[32] / tables_size /
- *             tables_checksum[32] / 4 个表描述符（offset/num_entries/entry_size）/ [v1.2+] flags + reserved[124]
- *   :249-273  LpMetadataPartition：name[36] / attributes / first_extent_index / num_extents / group_index
- *   utility.cpp:75-89   几何区在 4096（主）/ 8192（备）；槽 s 的主元数据在 4096 + 2*4096 + s*metadata_max_size
- *   reader.cpp:85-97、:207-216、:276-279   三处 SHA-256：几何区（校验时 checksum 字段清零，按 struct_size 算）、
+ *   include/liblp/metadata_format.h 的常量   几何区魔数 0x616c4467、几何区 4096 字节、头魔数 0x414C5030、major 10、minor 0–2
+ *   同一文件的结构体：
+ *     LpMetadataGeometry：magic / struct_size / checksum[32] / metadata_max_size / metadata_slot_count / logical_block_size
+ *     LpMetadataHeader：magic / major u16 / minor u16 / header_size / header_checksum[32] / tables_size /
+ *       tables_checksum[32] / 4 个表描述符（offset/num_entries/entry_size）/ [v1.2+] flags + reserved[124]
+ *     LpMetadataPartition：name[36] / attributes / first_extent_index / num_extents / group_index
+ *   utility.cpp 的 GetPrimaryGeometryOffset / GetBackupGeometryOffset / GetPrimaryMetadataOffset
+ *             几何区在 4096（主）/ 8192（备）；槽 s 的主元数据在 4096 + 2*4096 + s*metadata_max_size
+ *   reader.cpp 的 ParseGeometry / ReadMetadataHeader / ParseMetadata
+ *             三处 SHA-256：几何区（校验时 checksum 字段清零，按 struct_size 算）、
  *             头（header_checksum 清零，按 header_size 算）、表（tables_size 字节）
  * 只读主几何区和主元数据；坏了就报错，不去读备份 —— 我们只拿它做"刷完 super 后这份元数据服务哪个槽"的判断。
  */

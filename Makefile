@@ -40,7 +40,7 @@ test: $(B)/test_core
 	GK3_BOOTIMG="$(BOOTIMG)" ./$(B)/test_core test/vectors
 
 # —— 上游对拍 ——
-# -include sys/stat.h：libboot_control.cpp:138 用了 struct stat 却没 include（bionic 里是被间接带进来的）
+# -include sys/stat.h：libboot_control.cpp 的 InitDefaultBootloaderControl 用了 struct stat 却没 include（bionic 里是被间接带进来的）
 HI       := $(REFS)/aosp-hardware-interfaces/boot/1.1/default/boot_control
 REC      := $(REFS)/lineage-bootable-recovery/bootloader_message/include
 UPSTREAM_OK := $(and $(wildcard $(HI)/libboot_control.cpp),$(wildcard $(REC)/bootloader_message/bootloader_message.h))

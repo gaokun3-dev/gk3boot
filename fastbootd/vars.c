@@ -1,6 +1,6 @@
 /* gk3-fastbootd：getvar（README §6.4）。
  *
- * 名字与取值格式对齐设备端上游 fastboot/device/variables.cpp / commands.cpp:113-200：
+ * 名字与取值格式对齐设备端上游 fastboot/device/variables.cpp / commands.cpp 的 kVariableMap 与 GetVarHandler：
  *   未知变量 → FAIL "Unknown variable"；getvar all → 每个变量一条 INFO "<名>:<值>"（带参数的变量逐个参数
  *   "<名>:<参数>:<值>"），取不到的那个就跳过，最后 OKAY。数值一律 0x 开头的十六进制（GetPartitionSize / GetMaxDownloadSize）。
  * 我们自己的变量以 gk3- 开头。

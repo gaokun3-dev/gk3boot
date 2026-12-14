@@ -217,7 +217,7 @@ def esp_tree(stage, variant, loader_default="*-android-a.conf"):
         return dict(oneshot=None, default_entry="%s-android-a.conf" % MID)
     put("EFI/gk3boot/probe/gk3probe.efi", open(probe, "rb").read())
     # 条目带启动计数（+3），顺带验证 LoaderBootCountPath；OneShot 写不带计数的 id "gk3probe.conf"
-    # （systemd-boot 去掉计数后比 id，boot.c:1340-1376）。上机步骤用不带计数的文件名，见 README §8.2。
+    # （systemd-boot 去掉计数后比 id，boot.c 的 boot_entry_parse_tries）。上机步骤用不带计数的文件名，见 README §8.2。
     put("loader/entries/gk3probe+3.conf", (
         "title      gk3probe — 只读探针\n"
         "sort-key   zzgk3probe\n"
@@ -969,7 +969,7 @@ def gk3_record(migrated=False, streak=0, ok_streak=0):
 
 
 def bcb_recovery(*args):
-    """bootloader_message 的 boot-recovery 写法（bootloader_message.cpp:214-232）"""
+    """bootloader_message 的 boot-recovery 写法（bootloader_message.cpp 的 update_bootloader_message_in_struct）"""
     b = bytearray(2048)
     b[0:13] = b"boot-recovery"
     r = ("recovery\n" + "".join(x + "\n" for x in args)).encode()
@@ -1019,7 +1019,7 @@ def cmd_misc(a):
         vab = m[32768:32832]
         if vab[0] != 2 or struct.unpack_from("<I", vab, 1)[0] != 0x56740AB0:
             die("实机向量里的 virtual_ab 消息不是 v2")
-        m[32768 + 5] = 3           # merge_status = MERGING（bootloader_message.h:88-94）
+        m[32768 + 5] = 3           # merge_status = MERGING（bootloader_message.h 的 misc_virtual_ab_message）
         m[32768 + 6] = 0           # source_slot = _a
     struct.pack_into("<I", bc, 28, zlib.crc32(bytes(bc[:28])) & 0xffffffff)
     if v == "bcab-bad":

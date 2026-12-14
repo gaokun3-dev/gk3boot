@@ -88,7 +88,7 @@ void test_bootimg(void)
     CHECK(strncmp(hex, "9274d5f8", 8) == 0 && strcmp(hex + 34, "e885e0") == 0, "头里的 id = %s", hex);
     CHECK(gk3_is_zero(b.id + 20, 12), "id 后 12 字节为零");
     CHECK(gk3_bootimg_cmdline(&b, cmd, sizeof(cmd)) > 0, "cmdline");
-    CHECK(strstr(cmd, "androidboot.slot_suffix") == NULL, "头里不含 slot_suffix（BoardConfig.mk:107-110）");
+    CHECK(strstr(cmd, "androidboot.slot_suffix") == NULL, "头里不含 slot_suffix（BoardConfig.mk 的 BOARD_KERNEL_CMDLINE）");
     CHECK(gk3_is_zero(h + 608, 1024), "extra_cmdline 为空");
     CHECK_EQ(gk3_bootimg_cmdline(&b, cmd, 10), -1);
 

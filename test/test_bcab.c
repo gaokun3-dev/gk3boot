@@ -1,17 +1,17 @@
 /* bootloader_control 与选槽。
- *  - 入口侧选槽：与 GBL libgbl/src/slots/android.rs 的 get_boot_target（:295-305）+ mark_boot_attempt
- *    （:328-356）逐条转写的参照实现做随机对拍；差异只允许出现在"priority 0 但 tries>0/successful"
+ *  - 入口侧选槽：与 GBL libgbl/src/slots/android.rs 的 get_boot_target + mark_boot_attempt
+ *    逐条转写的参照实现做随机对拍；差异只允许出现在"priority 0 但 tries>0/successful"
  *    （我们从严判不可启动，见 gk3core.h）。
  *  - HAL 侧原语（set_active 等）与真正的 libboot_control.cpp 逐字节对拍在 test_upstream.cpp。
  *  - 回滚时序："setActive 给 6 次、扣完回旧槽"。 */
 #include "t.h"
 
 /* —— GBL 参照实现（转写，不改语义）——
- * SlotMetaData：priority[0:3] tries[4:6] successful[7]（android.rs:77-87）
- * is_bootable：Successful 或 Retriable(t>0)（:280-284、slots.rs:217-219）
- * 目标：可启动的槽里 max_by_key((priority, rank))，rank = -(suffix 字符)，即同分取 'a'（slots.rs:87-89）
+ * SlotMetaData：priority[0:3] tries[4:6] successful[7]（android.rs）
+ * is_bootable：Successful 或 Retriable(t>0)（android.rs 的 get_slot_by_number、slots.rs 的 Slot::is_bootable）
+ * 目标：可启动的槽里 max_by_key((priority, rank))，rank = -(suffix 字符)，即同分取 'a'（slots.rs 的 Suffix::rank）
  *       —— Rust 的 max_by_key 在相等时取最后一个，但 rank 已经区分了 a/b，所以不存在相等
- * mark_boot_attempt：Retriable → tries-1；Successful → 不动（:343-355） */
+ * mark_boot_attempt：Retriable → tries-1；Successful → 不动 */
 typedef struct { int boot; unsigned slot; unsigned tries_after; } gbl_res;
 
 static gbl_res gbl_ref(const uint8_t bc[32])
@@ -101,7 +101,7 @@ void test_bcab(void)
     CHECK(agree > 150000, "对拍样本太少");
     CHECK(t_fail == f0, "GBL 随机对拍 %d 组全部一致", agree);
 
-    /* —— GBL 单测转写（android.rs:523-588；GBL 默认 4 槽，我们只认 2 槽，所以 nb 改成 2） —— */
+    /* —— GBL 单测转写（android.rs 的单测，各行注释是测试名；GBL 默认 4 槽，我们只认 2 槽，所以 nb 改成 2） —— */
     mk(bc, 7, 7, 0, 7, 7, 0);
     gk3_select_slot(bc, 1, GK3_MERGE_NONE, &sel);                     /* test_slot_mark_boot_attempt */
     CHECK(sel.kind == GK3_SEL_BOOT && sel.slot == 0 && sel.tries_after == 6, "同分取 _a，扣到 6");
@@ -212,7 +212,7 @@ void test_bcab(void)
     CHECK_EQ(gk3_bcab_set_unbootable(bc, 3), GK3_EINVAL);
     CHECK_EQ(gk3_bcab_mark_successful(bc, 4), GK3_EINVAL);
 
-    /* —— VAB 有效值（libboot_control.cpp:432-439） —— */
+    /* —— VAB 有效值（libboot_control.cpp 的 GetMiscVirtualAbMergeStatus） —— */
     {
         uint8_t m[64] = {2, 0xb0, 0x0a, 0x74, 0x56, GK3_MERGE_SNAPSHOTTED, 1};
         gk3_vab v;

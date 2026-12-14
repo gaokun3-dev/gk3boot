@@ -77,7 +77,7 @@ void gk3_put_le32(uint8_t *p, uint32_t v)
 void gk3_put_le64(uint8_t *p, uint64_t v) { gk3_put_le32(p, (uint32_t)v); gk3_put_le32(p + 4, (uint32_t)(v >> 32)); }
 
 /* ---------------------------------------------------------------- CRC32
- * 无表逐位算法，与 libboot_control.cpp:50-71 生成表的递推相同（0xEDB88320、按位 mask）。
+ * 无表逐位算法，与 libboot_control.cpp 的 CRC32() 生成表的递推相同（0xEDB88320、按位 mask）。
  * 只算 misc 里几十字节和 16 KiB 的 GPT 表，不值得常驻 1 KiB 的表。 */
 uint32_t gk3_crc32(uint32_t crc, const void *buf, size_t len)
 {

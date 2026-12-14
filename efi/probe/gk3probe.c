@@ -313,7 +313,7 @@ static void step_image(void)
     if (EFI_ERROR(st) || !pi) {
         gk3_logf("partition_info: absent (%s)\n", gk3_efi_strerror(st));
     } else {
-        const uint8_t *p = pi;     /* PartitionInfo.h:33-54：Revision u32 / Type u32 / System u8 / Reserved[7] / Info */
+        const uint8_t *p = pi;     /* PartitionInfo.h 的 EFI_PARTITION_INFO_PROTOCOL：Revision u32 / Type u32 / System u8 / Reserved[7] / Info */
         char g[37], name[40];
         gk3_logf("partition_info: rev=0x%x type=%u system=%u\n", gk3_le32(p), gk3_le32(p + 4), p[8]);
         if (gk3_le32(p + 4) == 2) {
@@ -1362,7 +1362,7 @@ static void step_protocols(void)
 
 /* ------------------------------------------------------------------ 10. 缓冲区 LoadImage + StartImage（从内存交接内核的前提） */
 
-/* 本探针自己的厂商 GUID：给缓冲区镜像一个可辨认的设备路径（同 systemd-boot linux.c:43-69 的做法） */
+/* 本探针自己的厂商 GUID：给缓冲区镜像一个可辨认的设备路径（同 systemd-boot linux.c 中 load_image 的做法） */
 static const EFI_GUID payload_guid = {0x646eb8a6, 0x6379, 0x4025, {0x86, 0x78, 0x1d, 0x5b, 0x68, 0x1c, 0xa7, 0x93}};
 
 static void loadimage_variant(const char *label, bool with_dp)

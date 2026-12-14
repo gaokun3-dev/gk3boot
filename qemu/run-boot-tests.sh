@@ -992,7 +992,7 @@ assert "Android (test options)" in after and "Reboot Into Firmware Interface" in
 assert "Boot in" not in after, "还在倒计时"
 EOF
             [ $? = 0 ] || r=1
-            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删（boot.c:1623-1626）
+            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删（boot.c 的 config_load_defaults）
             vis "$d" LoaderEntryOneShot "(absent)" || r=1
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
@@ -1487,7 +1487,7 @@ assert "Android" in after, "菜单没画出来"
 assert "Boot in" not in after, "还在倒计时"
 EOF
             [ $? = 0 ] || r=1
-            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删（boot.c:1623-1626）
+            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删（boot.c 的 config_load_defaults）
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     legacy-migrate)

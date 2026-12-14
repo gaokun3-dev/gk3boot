@@ -3,18 +3,18 @@
  * 设计与交接防御见 README.md。
  *
  * 照 systemd-boot 257.13 的写法重写（不拷代码）：
- *   - 缓冲区 LoadImage + Vendor 设备路径：refs/systemd-v257/src/boot/linux.c:44-91
- *   - LoadOptions = UCS-2 cmdline，Size 含结尾 NUL：linux.c:133-136、boot.c:2622-2624
+ *   - 缓冲区 LoadImage + Vendor 设备路径：refs/systemd-v257/src/boot/linux.c 的 load_image
+ *   - LoadOptions = UCS-2 cmdline，Size 含结尾 NUL：linux.c 的 linux_exec、boot.c 的 image_start
  *   - DTB：拷进 EfiACPIReclaimMemory 页，InstallConfigurationTable(DEVICE_TREE_GUID)，
- *     撤销时装回原值（原来没有就是 NULL = 删表）：devicetree.c:9-21、:65-107
- *   - initrd：LINUX_EFI_INITRD_MEDIA_GUID 的 Vendor 媒体路径 + LoadFile2，先查有没有人已经装过：initrd.c:12-110
- *   - 顺序同 boot.c image_start（:2543-2656）：LoadImage(:2574) → DTB(:2582) → initrd(:2588)
- *     → LoadOptions(:2622-2624) → StartImage(:2631)
+ *     撤销时装回原值（原来没有就是 NULL = 删表）：devicetree.c 的 devicetree_allocate、devicetree_install
+ *   - initrd：LINUX_EFI_INITRD_MEDIA_GUID 的 Vendor 媒体路径 + LoadFile2，先查有没有人已经装过：initrd.c 的 initrd_register
+ *   - 顺序同 boot.c 的 image_start：LoadImage（shim_load_image）→ DTB（devicetree_install）→ initrd（initrd_register）
+ *     → LoadOptions → StartImage
  *   - 不调 ExitBootServices，由内核 EFI stub 自己做（boot_x 里 dtb 的 memory 节点大小为 0，内存图只能来自 EFI）。
- *   - 不做 arm64 用不到的 x86 compat 入口回退（linux.c:146-151、boot.c:2636-2654）。
+ *   - 不做 arm64 用不到的 x86 compat 入口回退（linux.c 的 linux_exec 与 boot.c 的 image_start 末尾）。
  *
- * 内核这一侧（libstub，v7.2-rc2）：zboot.c:35-100 只取 LoadedImage 的 LoadOptions，不看 FilePath / DeviceHandle；
- * initrd 先找 LINUX_EFI_INITRD_MEDIA 设备路径上的 LoadFile2（efi-stub.c:172 → efi_load_initrd）。
+ * 内核这一侧（libstub，v7.2-rc2）：zboot.c 的 efi_zboot_entry 只取 LoadedImage 的 LoadOptions，不看 FilePath / DeviceHandle；
+ * initrd 先找 LINUX_EFI_INITRD_MEDIA 设备路径上的 LoadFile2（efi-stub.c 的 efi_stub_common → efi_load_initrd）。
  * （这两处出自 git.kernel.org v7.2-rc2 的原文，本地 refs/ 里没有 libstub —— 见 README §8.3 的已知限制。）
  */
 #ifndef GK3BOOT_HANDOFF_H

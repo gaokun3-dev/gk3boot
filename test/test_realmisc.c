@@ -44,8 +44,8 @@ void test_realmisc(void)
     CHECK(v.valid && v.merge_status == GK3_MERGE_NONE && v.source_slot == 0, "VAB v2 NONE src 0");
     CHECK(gk3_is_zero(m + 32768 + 7, 57), "VAB reserved 全零");
     CHECK(gk3_is_zero(m + 32768 + 64, 64), "memtag 消息空");
-    CHECK(m[32768 + 128] == 1 && gk3_le32(m + 32768 + 129) == 0x6ab5110cu, "kcmdline 消息 v1（bootloader_message.h:134-135）");
-    CHECK(m[32768 + 192] == 1 && gk3_le32(m + 32768 + 193) == 0x736d6f72u, "misctrl 消息 v1（:138-139）");
+    CHECK(m[32768 + 128] == 1 && gk3_le32(m + 32768 + 129) == 0x6ab5110cu, "kcmdline 消息 v1（bootloader_message.h 的 MISC_KCMDLINE_MAGIC_HEADER）");
+    CHECK(m[32768 + 192] == 1 && gk3_le32(m + 32768 + 193) == 0x736d6f72u, "misctrl 消息 v1（MISC_CONTROL_MAGIC_HEADER）");
     CHECK(gk3_is_zero(m + 32768 + 256, 65536 - 32768 - 256), "其余全零");
 
     /* 入口在这份 misc 上会怎么选：_a、不写 */

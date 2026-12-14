@@ -1,5 +1,5 @@
 /* libgk3core：misc_virtual_ab_message（misc 偏移 32 KiB，只读）。
- * bootloader_message.h:88-94、:118-119；语义 libboot_control.cpp:422-440。
+ * bootloader_message.h 的 misc_virtual_ab_message 与 MISC_VIRTUAL_AB_*；语义 libboot_control.cpp 的 GetMiscVirtualAbMergeStatus。
  * 入口从不写它：libsnapshot 经 HAL 同步 merge_status，bootloader 只读。 */
 #include "gk3core.h"
 

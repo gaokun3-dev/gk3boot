@@ -25,7 +25,7 @@ macOS 上不带 ESP 镜像也能跑（只出 ESP 目录树，给 --esp-dir 用�
                          [--rec none|plain|migrated|dispatched]       改 misc 再写回盘（--rec 在 --bcb 之后算摘要）
   fbd_fixture.py misc-dump DISK MANIFEST            打印 BCB command / recovery、BCAB 32 字节十六进制、VAB 状态
   fbd_fixture.py bcab-set-active HEX32 SLOT CUR     libboot_control SetActiveBootSlot 的 Python 版（hardware/interfaces
-                                                    libboot_control.cpp:282-314），给"字节对"当独立的期望值
+                                                    libboot_control.cpp），给"字节对"当独立的期望值
   fbd_fixture.py client  --port P [--download F] CMD…   原始 fastboot TCP 客户端：打印每个回应包（一行一个）
 """
 import argparse
@@ -297,7 +297,7 @@ def cmd_extract(a):
 
 
 def lp_metadata(slot_names, maxsz=65536):
-    """liblp metadata_format.h 的布局；SHA-256 的算法照 reader.cpp:85-97、:207-216、:276-279。"""
+    """liblp metadata_format.h 的布局；SHA-256 的算法照 reader.cpp 的 ParseGeometry、ReadMetadataHeader、ParseMetadata。"""
     geo = bytearray(4096)
     struct.pack_into("<II32sIII", geo, 0, 0x616c4467, 52, b"\0" * 32, maxsz, len(slot_names), 4096)
     geo[8:40] = hashlib.sha256(bytes(geo[:52])).digest()

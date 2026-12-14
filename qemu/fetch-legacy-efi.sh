@@ -5,7 +5,7 @@
 #   bash qemu/fetch-legacy-efi.sh <缓存目录>
 #
 # 在宿主上跑（scripts/test-boot.sh 调用；构建镜像里没有 CA 证书，下不了 https）。版本与 sha256 同 gaokun3 设备树
-# prebuilt-gk3boot/gk3boot.lock 第 4–6 行（version=0.3.0，commit da4dc2d）。缓存在且 sha256 对就不再联网。
+# prebuilt-gk3boot/gk3boot.lock 的 version、commit 与 gk3boot.efi 三项（version=0.3.0，commit da4dc2d）。缓存在且 sha256 对就不再联网。
 # 离线时：GK3_LEGACY_EFI=/path/gk3boot.efi bash scripts/test-boot.sh（同样校验 sha256）。
 set -euo pipefail
 C=$1

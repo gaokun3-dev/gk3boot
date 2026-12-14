@@ -131,7 +131,7 @@ int fb_disk_recheck(fb_disk *d, char *why, size_t why_len);
 /* 白名单内读写。off/len 是分区内偏移；越界一律拒绝（返回 -1，errno=ERANGE）。 */
 int fb_part_read(fb_disk *d, int pi, uint64_t off, void *buf, size_t len);
 int fb_part_write(fb_disk *d, int pi, uint64_t off, const void *buf, size_t len);
-/* 落盘 + 丢掉页缓存，使随后的读真的从介质来（读回核对用）。pi < 0 = 整块盘。 */
+/* 写到介质 + 丢掉页缓存，使随后的读真的从介质来（读回核对用）。pi < 0 = 整块盘。 */
 int fb_disk_sync_drop(fb_disk *d, int pi, uint64_t off, uint64_t len);
 /* 尽力 discard（BLKDISCARD / 打洞）；不支持返回 1，失败 -1，成功 0。 */
 int fb_part_discard(fb_disk *d, int pi, uint64_t off, uint64_t len);

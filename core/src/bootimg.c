@@ -1,4 +1,4 @@
-/* libgk3core：Android boot.img header v0–v2（本机用 v2，BoardConfig.mk:90-95）。
+/* libgk3core：Android boot.img header v0–v2（本机用 v2，BoardConfig.mk 的 BOARD_BOOT_HEADER_VERSION）。
  *
  * 头布局（system/tools/mkbootimg 的 boot_img_hdr_v0/v1/v2）：
  *   0 magic[8]  8 kernel_size  12 kernel_addr  16 ramdisk_size  20 ramdisk_addr

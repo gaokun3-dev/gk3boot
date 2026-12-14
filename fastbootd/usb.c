@@ -1,17 +1,17 @@
 /* gk3-fastbootd：USB 传输（FunctionFS）。
  *
- * 描述符照抄设备端上游 refs/lineage-system-core/fastboot/device/usb_client.cpp:31-286：
- *   接口 0xff/0x42/0x03（主机端判据 fastboot/fastboot.cpp:244），两个 bulk 端点（v2 描述符两端同号 1，
+ * 描述符照抄设备端上游 refs/lineage-system-core/fastboot/device/usb_client.cpp（描述符表与 InitFunctionFs）：
+ *   接口 0xff/0x42/0x03（主机端判据 fastboot/fastboot.cpp 的 match_fastboot_with_serial），两个 bulk 端点（v2 描述符两端同号 1，
  *   写 v2 失败就退回 v1，v1 里 IN 是 2）；FS 64 / HS 512 / SS 1024 字节包；接口字符串 "fastbootd"。
  *   端点文件：ep0 控制、ep1 = OUT（主机 → 设备）、ep2 = IN。
  * gadget：执行端里由 /init 建（usb_gadget/gk3fb、挂 functionfs、看到 ep1 才绑 UDC，README §6.2），本进程走
  *   --usb-nosetup：只打开 $GK3_FFS/ep0 写描述符与字符串，不碰 configfs 的 UDC、不碰 role。
  *   不在 /init 之下单独跑时（开发 / 别的 initramfs）也可以 --usb 让本进程自己建（以下几行是那条路径）：
- *   g1，18D1:4EE0（refs/aosp-build/target/product/base_vendor.mk:33-35 的 fastboot PID），一个 ffs.fastboot 函数，
+ *   g1，18D1:4EE0（refs/aosp-build/target/product/base_vendor.mk 的 ro.recovery.usb.fastboot.pid），一个 ffs.fastboot 函数，
  *   functionfs 挂到 /dev/usb-ffs/fastboot，描述符写进 ep0 之后才写 UDC（顺序反了 UDC 绑不上）。
  *   序列号 G.serial：cmdline 的 gk3.serialno，没有时为 gaokun3（与 adb gadget 一致，init.gaokun3.usb.rc）。
  * role：/sys/class/usb_role/<udc>-role-switch/role 已经是 device 就不写，不是才写一次 —— 与
- *   Android 的 USB 端口 HAL（device/huawei/gaokun3/usb/Port.h）同一个文件。【绝不】unbind / rebind dwc3（patch 0012:13，#52）。
+ *   Android 的 USB 端口 HAL（device/huawei/gaokun3/usb/Port.h）同一个文件。【绝不】unbind / rebind dwc3：控制器断电会让整机复位（#52）。
  * 同步 read/write（不用 aio）：fastboot 是单通道、主机驱动的同步协议，每次读满一个命令或一段数据。
  * ep0 由单独的线程读事件；SETUP 一律 stall（主机端 fastboot 不发控制请求）。
  */

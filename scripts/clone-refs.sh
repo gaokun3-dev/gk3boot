@@ -18,7 +18,7 @@ cd "$ROOT" || exit 1
 # dir|url|branch
 #
 # 可选的第 4、5 列：
-#   第 4 列 = 钉住的提交（文中的 `文件:行号` 都是对这个提交说的）；
+#   第 4 列 = 钉住的提交（源码注释与文档里引用的上游代码以这个提交为准）；
 #             分支头移动了就按提交单独 fetch，取不到只告警
 #   第 5 列 = 稀疏检出的目录（空格分隔），只要这几个子目录
 REPOS="
@@ -45,7 +45,7 @@ echo "$REPOS" | while IFS='|' read -r dir url branch commit sparse; do
         if [ -n "${commit:-}" ]; then
             have=$(git -C "$dir" rev-parse HEAD 2>/dev/null)
             if [ "$have" != "$commit" ]; then
-                echo "WARN   $dir HEAD=$have，期望钉住的 $commit（行号引用以钉住的为准）"
+                echo "WARN   $dir HEAD=$have，期望钉住的 $commit（引用以钉住的为准）"
                 continue
             fi
         fi
@@ -84,7 +84,7 @@ echo "$REPOS" | while IFS='|' read -r dir url branch commit sparse; do
                git -C "$dir" -c advice.detachedHead=false checkout -q "$commit"; then
                 :
             else
-                echo "WARN   $dir 取不到 $commit，留在 $have —— 源码注释里引用的行号可能对不上"
+                echo "WARN   $dir 取不到 $commit，留在 $have —— 源码注释里引用的上游代码可能对不上"
             fi
         fi
         have=$(git -C "$dir" rev-parse HEAD)

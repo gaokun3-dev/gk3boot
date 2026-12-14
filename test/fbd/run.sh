@@ -599,7 +599,7 @@ check "  GK3 记了 refused_merging（aux 3 = MERGING）" sh -c "$FX misc-dump '
 $FX misc "$W/a.img" "$MA" --bcb wipe --rec dispatched --vab merging
 sub "$CL_W" --wipe-data --confirm
 check "合并中、用户确认过也拒绝 ⇒ 4（得到 $RC）" test "$RC" = 4
-# 测试环境的 VAB source_slot = 0：在 _b 上 SNAPSHOTTED 才是"更新待验证"（在源槽 _a 上视为 none，libboot_control.cpp:422-440）
+# 测试环境的 VAB source_slot = 0：在 _b 上 SNAPSHOTTED 才是"更新待验证"（在源槽 _a 上视为 none，libboot_control.cpp 的 GetMiscVirtualAbMergeStatus）
 $FX misc "$W/a.img" "$MA" --bcb wipe --rec dispatched --vab snapshotted
 sub "${CL_W/gk3.slot=a/gk3.slot=b}" --wipe-data
 check "当前槽 _b、SNAPSHOTTED ⇒ 拒绝 4（得到 $RC）" test "$RC" = 4

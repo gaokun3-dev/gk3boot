@@ -7,7 +7,7 @@
 
 #include "gk3efi.h"
 
-/* LoaderFeatures 的位（systemd-v257 src/fundamental/efivars-fundamental.h:12-15；Visor src/include/loader_iface.h:10-13） */
+/* LoaderFeatures 的位（systemd-v257 src/fundamental/efivars-fundamental.h 的 EFI_LOADER_FEATURE_*；Visor src/include/loader_iface.h 的 LOADER_FEATURE_*） */
 #define GK3_BLI_FEAT_CONFIG_TIMEOUT          (1ull << 0)
 #define GK3_BLI_FEAT_CONFIG_TIMEOUT_ONE_SHOT (1ull << 1)
 #define GK3_BLI_FEAT_ENTRY_DEFAULT           (1ull << 2)

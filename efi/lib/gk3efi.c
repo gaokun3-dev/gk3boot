@@ -26,56 +26,56 @@ void gk3efi_init(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 /* ------------------------------------------------------------------ GUID */
 
-/* refs/edk2（999fd0f1）MdePkg/Include/Protocol/LoadedImage.h:14-17 */
+/* refs/edk2（999fd0f1）MdePkg/Include/Protocol/LoadedImage.h 的 EFI_LOADED_IMAGE_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_loaded_image = {0x5B1B31A1, 0x9562, 0x11d2, {0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B}};
-/* Protocol/DevicePath.h:22-25 */
+/* Protocol/DevicePath.h 的 EFI_DEVICE_PATH_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_device_path = {0x09576e91, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-/* Protocol/BlockIo.h:14-17 */
+/* Protocol/BlockIo.h 的 EFI_BLOCK_IO_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_block_io = {0x964e5b21, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-/* Protocol/SimpleFileSystem.h:17-20 */
+/* Protocol/SimpleFileSystem.h 的 EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_simple_fs = {0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-/* Guid/FileInfo.h:13-16 */
+/* Guid/FileInfo.h 的 EFI_FILE_INFO_ID */
 const EFI_GUID gk3_guid_file_info = {0x09576e92, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-/* Protocol/SimpleTextIn.h:14-17 */
+/* Protocol/SimpleTextIn.h 的 EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_text_in = {0x387477c1, 0x69c7, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
-/* Protocol/SimpleTextInEx.h:17-18 */
+/* Protocol/SimpleTextInEx.h 的 EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_text_in_ex = {0xdd9e7534, 0x7762, 0x4698, {0x8c, 0x14, 0xf5, 0x85, 0x17, 0xa6, 0x25, 0xaa}};
-/* Protocol/GraphicsOutput.h:13-16 */
+/* Protocol/GraphicsOutput.h 的 EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_gop = {0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a}};
 /* UEFI 规范 12.7 EFI_ABSOLUTE_POINTER_PROTOCOL、12.5 EFI_SIMPLE_POINTER_PROTOCOL */
 const EFI_GUID gk3_guid_abs_pointer = {0x8d59d32b, 0xc655, 0x4ae9, {0x9b, 0x15, 0xf2, 0x59, 0x04, 0x99, 0x2a, 0x43}};
 const EFI_GUID gk3_guid_simple_pointer = {0x31878c87, 0x0b75, 0x11d5, {0x9a, 0x4f, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
-/* Protocol/PartitionInfo.h:21 */
+/* Protocol/PartitionInfo.h 的 EFI_PARTITION_INFO_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_partition_info = {0x8cf2f62c, 0xbc9b, 0x4821, {0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0}};
-/* 高通 EFI_USB_DEVICE_PROTOCOL（BIOS 2.16 UsbDeviceDxe 静态分析；ABL EFIUsbDevice.h:359-370） */
+/* 高通 EFI_USB_DEVICE_PROTOCOL（BIOS 2.16 UsbDeviceDxe 静态分析；ABL EFIUsbDevice.h 的 struct _EFI_USB_DEVICE_PROTOCOL） */
 const EFI_GUID gk3_guid_usb_device = {0xd9d9ce48, 0x44b8, 0x4f49, {0x8e, 0x3e, 0x2a, 0x3b, 0x92, 0x7d, 0xc6, 0xc1}};
-/* Protocol/UsbFunctionIo.h:26-29 */
+/* Protocol/UsbFunctionIo.h 的 EFI_USBFN_IO_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_usbfn_io = {0x32d2963a, 0xfe5d, 0x4f30, {0xb6, 0x33, 0x6e, 0x5d, 0xc5, 0x58, 0x03, 0xcc}};
-/* Protocol/UsbIo.h:20-23 */
+/* Protocol/UsbIo.h 的 EFI_USB_IO_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_usb_io = {0x2B2F68D6, 0x0CD2, 0x44cf, {0x8E, 0x8B, 0xBB, 0xA2, 0x0B, 0x1B, 0x5B, 0x75}};
-/* Protocol/Usb2HostController.h:16-19 */
+/* Protocol/Usb2HostController.h 的 EFI_USB2_HC_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_usb2_hc = {0x3e745226, 0x9818, 0x45b6, {0xa2, 0xac, 0xd7, 0xcd, 0x0e, 0x8b, 0xa2, 0xbc}};
-/* Protocol/Rng.h:18-21 */
+/* Protocol/Rng.h 的 EFI_RNG_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_rng = {0x3152bca5, 0xeade, 0x433d, {0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44}};
-/* Protocol/Tcg2Protocol.h:15-16 */
+/* Protocol/Tcg2Protocol.h 的 EFI_TCG2_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_tcg2 = {0x607f766c, 0x7455, 0x42be, {0x93, 0x0b, 0xe4, 0xd7, 0x6d, 0xb2, 0x72, 0x0f}};
-/* refs/systemd-v257 src/boot/proto/dt-fixup.h:8-9 */
+/* refs/systemd-v257 src/boot/proto/dt-fixup.h 的 EFI_DT_FIXUP_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_dt_fixup = {0xe617d64c, 0xfe08, 0x46da, {0xf4, 0xdc, 0xbb, 0xd5, 0x87, 0x0c, 0x73, 0x00}};
-/* Protocol/MemoryAttribute.h:14-16 */
+/* Protocol/MemoryAttribute.h 的 EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_memory_attribute = {0xf4560cf6, 0x40ec, 0x4b4a, {0xa1, 0x92, 0xbf, 0x1d, 0x57, 0xd0, 0xb1, 0x89}};
-/* Guid/GlobalVariable.h:13-16 */
+/* Guid/GlobalVariable.h 的 EFI_GLOBAL_VARIABLE */
 const EFI_GUID gk3_guid_global_var = {0x8BE4DF61, 0x93CA, 0x11d2, {0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C}};
-/* systemd-v257 src/boot/efivars.h:11-12 */
+/* systemd-v257 src/boot/efivars.h 的 LOADER_GUID */
 const EFI_GUID gk3_guid_loader = {0x4a67b082, 0x0a4c, 0x41cf, {0xb6, 0xc7, 0x44, 0x0b, 0x29, 0xbb, 0x8c, 0x4f}};
-/* Guid/SmBios.h:18-26 */
+/* Guid/SmBios.h 的 SMBIOS_TABLE_GUID、SMBIOS3_TABLE_GUID */
 const EFI_GUID gk3_guid_smbios = {0xeb9d2d31, 0x2d88, 0x11d3, {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
 const EFI_GUID gk3_guid_smbios3 = {0xf2fd1544, 0x9794, 0x4a2c, {0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94}};
 
-/* refs/edk2 MdePkg/Include/Guid/Fdt.h:12；systemd-v257 src/boot/proto/dt-fixup.h:6-7 */
+/* refs/edk2 MdePkg/Include/Guid/Fdt.h 的 FDT_TABLE_GUID；systemd-v257 src/boot/proto/dt-fixup.h 的 EFI_DTB_TABLE_GUID */
 const EFI_GUID gk3_guid_dtb_table = {0xb1b621d5, 0xf19c, 0x41a5, {0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0}};
-/* refs/edk2 MdePkg/Include/Guid/LinuxEfiInitrdMedia.h:25；systemd-v257 src/boot/initrd.c:9-10 */
+/* refs/edk2 MdePkg/Include/Guid/LinuxEfiInitrdMedia.h 的 LINUX_EFI_INITRD_MEDIA_GUID；systemd-v257 src/boot/initrd.c 的 LINUX_INITRD_MEDIA_GUID */
 const EFI_GUID gk3_guid_initrd_media = {0x5568e427, 0x68fc, 0x4f3d, {0xac, 0x74, 0xca, 0x55, 0x52, 0x31, 0xcc, 0x68}};
-/* refs/edk2 MdePkg/Include/Protocol/LoadFile2.h:17-19 */
+/* refs/edk2 MdePkg/Include/Protocol/LoadFile2.h 的 EFI_LOAD_FILE2_PROTOCOL_GUID */
 const EFI_GUID gk3_guid_load_file2 = {0x4006c0c1, 0xfcb3, 0x403e, {0x99, 0x6d, 0x4a, 0x6c, 0x87, 0x24, 0xe0, 0x6d}};
 
 static const struct {
@@ -83,33 +83,33 @@ static const struct {
     const char *name;
 } known_guids[] = {
     /* 配置表 */
-    {{0xeb9d2d30, 0x2d88, 0x11d3, {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}}, "ACPI1.0"},     /* Guid/Acpi.h:18 */
-    {{0x8868e871, 0xe4f1, 0x11d3, {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}}, "ACPI2.0"},     /* Guid/Acpi.h:23 */
+    {{0xeb9d2d30, 0x2d88, 0x11d3, {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}}, "ACPI1.0"},     /* Guid/Acpi.h 的 ACPI_TABLE_GUID */
+    {{0x8868e871, 0xe4f1, 0x11d3, {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81}}, "ACPI2.0"},     /* Guid/Acpi.h 的 EFI_ACPI_TABLE_GUID */
     {{0xeb9d2d31, 0x2d88, 0x11d3, {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}}, "SMBIOS"},
     {{0xf2fd1544, 0x9794, 0x4a2c, {0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94}}, "SMBIOS3"},
-    /* systemd-v257 proto/dt-fixup.h:6-7；include/linux/efi.h 的 DEVICE_TREE_GUID */
+    /* systemd-v257 proto/dt-fixup.h 的 EFI_DTB_TABLE_GUID；include/linux/efi.h 的 DEVICE_TREE_GUID */
     {{0xb1b621d5, 0xf19c, 0x41a5, {0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0}}, "DTB"},
-    /* systemd-v257 src/boot/random-seed.c:19-20 */
+    /* systemd-v257 src/boot/random-seed.c 的 LINUX_EFI_RANDOM_SEED_TABLE_GUID */
     {{0x1ce1e5bc, 0x7ceb, 0x42f2, {0x81, 0xe5, 0x8a, 0xad, 0xf1, 0x80, 0xf5, 0x7b}}, "LinuxRandomSeed"},
-    /* Guid/MemoryAttributesTable.h:11-13 */
+    /* Guid/MemoryAttributesTable.h 的 EFI_MEMORY_ATTRIBUTES_TABLE_GUID */
     {{0xdcfa911d, 0x26eb, 0x469f, {0xa2, 0x20, 0x38, 0xb7, 0xdc, 0x46, 0x12, 0x20}}, "MemoryAttributesTable"},
-    /* Guid/RtPropertiesTable.h:20-22 */
+    /* Guid/RtPropertiesTable.h 的 EFI_RT_PROPERTIES_TABLE_GUID */
     {{0xeb66918a, 0x7eef, 0x402a, {0x84, 0x2e, 0x93, 0x1d, 0x21, 0xc3, 0x8a, 0xe9}}, "RtProperties"},
-    /* Guid/SystemResourceTable.h:15-17 */
+    /* Guid/SystemResourceTable.h 的 EFI_SYSTEM_RESOURCE_TABLE_GUID */
     {{0xb122a263, 0x3661, 0x4f68, {0x99, 0x29, 0x78, 0xf8, 0xb0, 0xd6, 0x21, 0x80}}, "ESRT"},
-    /* Protocol/Tcg2Protocol.h:312-313 */
+    /* Protocol/Tcg2Protocol.h 的 EFI_TCG2_FINAL_EVENTS_TABLE_GUID */
     {{0x1e2ed096, 0x30e2, 0x4254, {0xbd, 0x89, 0x86, 0x3b, 0xbe, 0xf8, 0x23, 0x25}}, "TCG2FinalEvents"},
-    /* Guid/DebugImageInfoTable.h:19-21 */
+    /* Guid/DebugImageInfoTable.h 的 EFI_DEBUG_IMAGE_INFO_TABLE_GUID */
     {{0x49152e77, 0x1ada, 0x4764, {0xb7, 0xa2, 0x7a, 0xfe, 0xfe, 0xd9, 0x5e, 0x8b}}, "DebugImageInfo"},
-    /* Guid/ConformanceProfiles.h:20-22 */
+    /* Guid/ConformanceProfiles.h 的 EFI_CONFORMANCE_PROFILES_TABLE_GUID */
     {{0x36122546, 0xf7e7, 0x4c8f, {0xbd, 0x9b, 0xeb, 0x85, 0x25, 0xb5, 0x0c, 0x0b}}, "ConformanceProfiles"},
-    /* Guid/HobList.h:20-22 */
+    /* Guid/HobList.h 的 HOB_LIST_GUID */
     {{0x7739f24c, 0x93d7, 0x11d4, {0x9a, 0x3a, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}}, "HobList"},
-    /* Guid/DxeServices.h:18-20 */
+    /* Guid/DxeServices.h 的 DXE_SERVICES_TABLE_GUID */
     {{0x05ad34ba, 0x6f02, 0x4214, {0x95, 0x2e, 0x4d, 0xa0, 0x39, 0x8e, 0x2b, 0xb9}}, "DxeServices"},
-    /* MdeModulePkg Guid/MemoryTypeInformation.h:21-22 */
+    /* MdeModulePkg Guid/MemoryTypeInformation.h 的 EFI_MEMORY_TYPE_INFORMATION_GUID */
     {{0x4c19049f, 0x4137, 0x4dd3, {0x9c, 0x10, 0x8b, 0x97, 0xa8, 0x3f, 0xfd, 0xfa}}, "MemoryTypeInformation"},
-    /* Guid/ImageAuthentication.h:16-18 */
+    /* Guid/ImageAuthentication.h 的 EFI_IMAGE_SECURITY_DATABASE_GUID */
     {{0xd719b2cb, 0x3d3a, 0x4596, {0xa3, 0xbc, 0xda, 0xd0, 0x0e, 0x67, 0x65, 0x6f}}, "ImageSecurityDatabase"},
 };
 
@@ -615,7 +615,7 @@ static void ascii_to_16(const char *a, CHAR16 *out, size_t cap)
     out[i] = 0;
 }
 
-/* refs/edk2 MdePkg/Include/Guid/FileSystemInfo.h:15 */
+/* refs/edk2 MdePkg/Include/Guid/FileSystemInfo.h 的 EFI_FILE_SYSTEM_INFO_ID */
 static const EFI_GUID guid_fs_info = {0x09576e93, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 
 bool gk3_log_open_seq(gk3_logfile *lf, EFI_HANDLE dev, const CHAR16 *dir, const char *prefix, unsigned max)

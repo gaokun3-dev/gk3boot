@@ -9,7 +9,7 @@
  *     盘上格式不能跟着编译器走。
  *   - 所有"写"都只改调用方的缓冲区；刷写、读回比对由 gk3_blk_* 的回调做（写前算 CRC、写后读回）。
  *
- * 出处约定：AOSP 源码行号对的是 scripts/clone-refs.sh 钉住的提交：
+ * 出处约定：引用的 AOSP 源码以 scripts/clone-refs.sh 钉住的提交为准：
  *   hardware/interfaces 1a56e38（refs/aosp-hardware-interfaces）、
  *   GBL gbl-mainline e8577449（refs/gbl）、
  *   bootable/recovery lineage-23.0（refs/lineage-bootable-recovery）。
@@ -62,7 +62,7 @@ void gk3_put_le32(uint8_t *p, uint32_t v);
 void gk3_put_le64(uint8_t *p, uint64_t v);
 
 /* CRC-32/ISO-HDLC（zlib crc32，多项式 0xEDB88320 反射，初值与终值异或 0xFFFFFFFF）。
- * 与 libboot_control.cpp:50-71 的 CRC32()、GPT 规范、GBL crc32fast 是同一个算法。
+ * 与 libboot_control.cpp 的 CRC32()、GPT 规范、GBL crc32fast 是同一个算法。
  * 链式用法：crc = gk3_crc32(0, a, n); crc = gk3_crc32(crc, b, m); */
 uint32_t gk3_crc32(uint32_t crc, const void *buf, size_t len);
 
@@ -146,10 +146,10 @@ void gk3_guid_str(const uint8_t g[16], char out[37]);
 
 /* ------------------------------------------------------------------ misc 布局 */
 
-/* bootable/recovery bootloader_message.h:24-36（本机未设 BOARD_RECOVERY_BLDRMSG_OFFSET，= 0） */
+/* bootable/recovery bootloader_message.h 的 misc 空间划分（*_OFFSET_IN_MISC；本机未设 BOARD_RECOVERY_BLDRMSG_OFFSET，= 0） */
 #define GK3_MISC_BCB_OFF        0u
 #define GK3_MISC_BCB_SIZE       2048u
-#define GK3_MISC_BCAB_OFF       2048u   /* offsetof(bootloader_message_ab, slot_suffix)，libboot_control.cpp:48 */
+#define GK3_MISC_BCAB_OFF       2048u   /* offsetof(bootloader_message_ab, slot_suffix)，libboot_control.cpp 的 kBootloaderControlOffset */
 #define GK3_MISC_BCAB_SIZE      32u
 #define GK3_MISC_GK3_OFF        8192u   /* 在 vendor bootloader 区（2K–16K）里 */
 #define GK3_MISC_GK3_SIZE       2048u
@@ -159,7 +159,7 @@ void gk3_guid_str(const uint8_t g[16], char out[37]);
 
 /* ------------------------------------------------------------------ BCB（bootloader_message） */
 
-/* bootloader_message.h:67-84：command[32] status[32] recovery[768] stage[32] reserved[1184] */
+/* bootloader_message.h 的 struct bootloader_message：command[32] status[32] recovery[768] stage[32] reserved[1184] */
 #define GK3_BCB_COMMAND_OFF   0u
 #define GK3_BCB_COMMAND_LEN   32u
 #define GK3_BCB_STATUS_OFF    32u
@@ -193,13 +193,13 @@ const char *gk3_bcb_kind_name(gk3_bcb_kind k);
 void gk3_bcb_clear_command(uint8_t *bcb);
 /* 整个 2048 字节清零（= recovery 的 clear_bootloader_message）。 */
 void gk3_bcb_clear(uint8_t *bcb);
-/* 按 update_bootloader_message_in_struct（bootloader_message.cpp:214-232）的格式写：
+/* 按 update_bootloader_message_in_struct（bootloader_message.cpp）的格式写：
  * command="boot-recovery"，recovery="recovery\n" + 每个参数一行；status / stage 保留。主要给测试和执行端用。 */
 gk3_err gk3_bcb_write_recovery(uint8_t *bcb, const char *const *args, size_t nargs);
 
 /* ------------------------------------------------------------------ bootloader_control（BCAB） */
 
-/* boot_control_definition.h:59-107（hardware/interfaces 1a56e38；crDroid 树已核对）。
+/* boot_control_definition.h 的 struct bootloader_control 与 slot_metadata（hardware/interfaces 1a56e38；crDroid 树已核对）。
  * 盘上 32 字节：
  *   0  slot_suffix[4]
  *   4  magic u32 = 0x42414342（字节 42 43 41 42）
@@ -210,12 +210,12 @@ gk3_err gk3_bcb_write_recovery(uint8_t *bcb, const char *const *args, size_t nar
  *                              verity_corrupted[8] reserved[9:15]
  *   20 reserved1[8]
  *   28 crc32_le = CRC32(前 28 字节)，小端
- * 位号与 GBL libgbl/src/slots/android.rs:77-87、146-153 的掩码 / 偏移一致。 */
+ * 位号与 GBL libgbl/src/slots/android.rs 中 SlotMetaData、ControlBits 的掩码 / 偏移一致。 */
 #define GK3_BCAB_MAGIC   0x42414342u
 #define GK3_BCAB_VERSION 1u
 #define GK3_BCAB_MAX_SLOTS 4u
 
-/* libboot_control.cpp:42、:292-293 */
+/* libboot_control.cpp 的 kDefaultBootAttempts、kActivePriority、kActiveTries */
 #define GK3_DEFAULT_BOOT_ATTEMPTS 7u
 #define GK3_ACTIVE_PRIORITY 15u
 #define GK3_ACTIVE_TRIES 6u
@@ -245,22 +245,22 @@ void gk3_bcab_get_slot(const uint8_t bc[32], unsigned slot, gk3_slot_info *out);
 void gk3_bcab_set_slot(uint8_t bc[32], unsigned slot, const gk3_slot_info *in);
 
 /* —— libboot_control 原语（逐字节对拍 test_upstream.cpp）；都会重算 CRC —— */
-/* SetActiveBootSlot（:282-314）：其他槽 ≥15 的降到 14；目标槽 15/6；目标 != current 时清 verity_corrupted。 */
+/* SetActiveBootSlot：其他槽 ≥15 的降到 14；目标槽 15/6；目标 != current 时清 verity_corrupted。 */
 gk3_err gk3_bcab_set_active(uint8_t bc[32], unsigned slot, unsigned current_slot);
-/* MarkBootSuccessful（:252-262）：successful=1、tries=1。 */
+/* MarkBootSuccessful：successful=1、tries=1。 */
 gk3_err gk3_bcab_mark_successful(uint8_t bc[32], unsigned slot);
-/* SetSlotAsUnbootable（:316-330）：successful=0、tries=0。 */
+/* SetSlotAsUnbootable：successful=0、tries=0。 */
 gk3_err gk3_bcab_set_unbootable(uint8_t bc[32], unsigned slot);
-/* InitDefaultBootloaderControl（:115-182）：CRC 坏时 HAL 重建的那份；nb_slot 由调用方给（HAL 是 stat boot_x 数出来的）。 */
+/* InitDefaultBootloaderControl：CRC 坏时 HAL 重建的那份；nb_slot 由调用方给（HAL 是 stat boot_x 数出来的）。 */
 void gk3_bcab_init_default(uint8_t bc[32], unsigned current_slot, unsigned nb_slot);
 /* 安装器初始化：目标槽 15/6/未成功，另一槽 0/0；nb_slot=2，suffix=目标槽。 */
 void gk3_bcab_init_install(uint8_t bc[32], unsigned slot);
 
-/* —— 入口侧：选槽与扣 tries（README §5.2，选法按 GBL slots/android.rs:280-305、:328-356） —— */
+/* —— 入口侧：选槽与扣 tries（README §5.2，选法按 GBL slots/android.rs 的 get_boot_target 与 mark_boot_attempt） —— */
 
 /* 可启动 = priority>0 且 (tries>0 或 successful)。
  * ⚠️ 与 GBL 差一点：GBL 不看 priority（priority 0 但 tries>0 的槽它也会选）；
- *    boot_control_definition.h:63-64 写明 "0 the slot is unbootable"，这里从严。 */
+ *    boot_control_definition.h 中 slot_metadata.priority 的注释写明 "0 the slot is unbootable"，这里从严。 */
 bool gk3_slot_bootable(const gk3_slot_info *s);
 
 typedef enum {
@@ -286,7 +286,7 @@ void gk3_select_slot(uint8_t bc[32], unsigned hint, uint8_t merge_status, gk3_se
 
 /* ------------------------------------------------------------------ virtual_ab（只读） */
 
-/* bootloader_message.h:88-94、:118-119：version u8 / magic u32 / merge_status u8 / source_slot u8 / reserved[57] */
+/* bootloader_message.h 的 struct misc_virtual_ab_message 与 MISC_VIRTUAL_AB_*：version u8 / magic u32 / merge_status u8 / source_slot u8 / reserved[57] */
 #define GK3_VAB_MAGIC   0x56740AB0u
 #define GK3_VAB_VERSION 2u
 
@@ -300,7 +300,7 @@ typedef struct {
 
 /* msg 指向 misc 偏移 32 KiB 的 64 字节 */
 void gk3_vab_parse(const uint8_t *msg, gk3_vab *out);
-/* libboot_control.cpp:422-440：SNAPSHOTTED 且 current_slot==source_slot 视为 NONE；无效消息视为 UNKNOWN。 */
+/* libboot_control.cpp 的 GetMiscVirtualAbMergeStatus：SNAPSHOTTED 且 current_slot==source_slot 视为 NONE；无效消息视为 UNKNOWN。 */
 uint8_t gk3_vab_effective(const gk3_vab *v, unsigned current_slot);
 
 /* ------------------------------------------------------------------ GK3 记录（misc 8 KiB，README §3.3） */

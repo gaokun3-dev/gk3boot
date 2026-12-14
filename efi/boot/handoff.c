@@ -1,7 +1,7 @@
 /* 交接给内核（见 handoff.h 的出处与顺序）。 */
 #include "handoff.h"
 
-/* 内核载荷的 Vendor 媒体设备路径：给缓冲区镜像一个可辨认的路径（同 systemd-boot linux.c:49-68 的做法，
+/* 内核载荷的 Vendor 媒体设备路径：给缓冲区镜像一个可辨认的路径（同 systemd-boot linux.c 中 load_image 的做法，
  * 它用 STUB_PAYLOAD_GUID；这里用自己的 GUID，安全钩子 / 日志里能认出是 gk3boot 交的）。 */
 #define GK3_PAYLOAD_GUID {0x6b8d7a1e, 0x3f0c, 0x4c52, {0x9a, 0x61, 0x67, 0x6b, 0x33, 0x62, 0x6f, 0x6f}}
 /* LINUX_EFI_INITRD_MEDIA_GUID，同 gk3_guid_initrd_media（静态初始化里不能引用另一个 const 对象） */
@@ -17,10 +17,10 @@ typedef struct __attribute__((packed)) {
 
 /* Type 4 Media / SubType 3 Vendor，长度 20；结束节点 7f/ff，长度 4（UEFI 规范 10.3.5.3 / 10.3.1） */
 static const vendor_dp kernel_dp = {4, 3, 20, GK3_PAYLOAD_GUID, 0x7f, 0xff, 4};
-/* initrd.c:22-39：LINUX_EFI_INITRD_MEDIA_GUID 的 Vendor 媒体路径 —— 内核按这条路径 LocateDevicePath 找 LoadFile2 */
+/* initrd.c 的 efi_initrd_device_path：LINUX_EFI_INITRD_MEDIA_GUID 的 Vendor 媒体路径 —— 内核按这条路径 LocateDevicePath 找 LoadFile2 */
 static const vendor_dp initrd_dp = {4, 3, 20, GK3_INITRD_MEDIA_GUID, 0x7f, 0xff, 4};
 
-/* initrd.c:12-17：LoadFile2 后面跟着数据指针 */
+/* initrd.c 的 struct initrd_loader：LoadFile2 后面跟着数据指针 */
 typedef struct {
     EFI_LOAD_FILE_PROTOCOL lf;
     const void *addr;
@@ -29,7 +29,7 @@ typedef struct {
 
 static initrd_loader g_initrd;
 
-/* initrd.c:41-68 的语义：BootPolicy 必须为假；缓冲区不够大时报所需大小。 */
+/* initrd.c 中 initrd_load_file 的语义：BootPolicy 必须为假；缓冲区不够大时报所需大小。 */
 static EFI_STATUS EFIAPI initrd_load_file(EFI_LOAD_FILE_PROTOCOL *this, EFI_DEVICE_PATH *file_path, BOOLEAN boot_policy,
                                           UINTN *buffer_size, VOID *buffer)
 {
@@ -94,9 +94,9 @@ EFI_STATUS gk3_linux_boot(const gk3_linux *L, gk3_pre_start_fn pre_start, const 
     gk3_logd("handoff: kernel image base=%p size=0x%llx code_type=%u data_type=%u\n", li->ImageBase,
              (unsigned long long)li->ImageSize, li->ImageCodeType, li->ImageDataType);
 
-    /* 2. DTB：devicetree.c:9-21 用 EfiACPIReclaimMemory —— 内核 stub 只读它、拷一份再改；
+    /* 2. DTB：devicetree.c 的 devicetree_allocate 用 EfiACPIReclaimMemory —— 内核 stub 只读它、拷一份再改；
      *    这份页在 ExitBootServices 之后也不会被当成空闲内存先用掉。没有 DT_FIXUP 协议（对固件做字节扫描零命中），
-     *    有的话只记录不调用（devicetree.c:28-63 会调；本机没有，最小版本不做）。 */
+     *    有的话只记录不调用（devicetree.c 的 devicetree_fixup 会调；本机没有，最小版本不做）。 */
     *stage = "dtb";
     dtb_orig = find_config_table(&gk3_guid_dtb_table);
     {
@@ -118,7 +118,7 @@ EFI_STATUS gk3_linux_boot(const gk3_linux *L, gk3_pre_start_fn pre_start, const 
     gk3_logf("handoff: dtb %llu bytes installed as config table @%p (replaced %p)\n", (unsigned long long)L->dtb_len,
              (void *)(uintptr_t)dtb_addr, dtb_orig);
 
-    /* 3. initrd：initrd.c:85-91 —— 已经有人在这条路径上装了 LoadFile2 就不装（会让内核拿错 initrd） */
+    /* 3. initrd：同 initrd.c 的 initrd_register —— 已经有人在这条路径上装了 LoadFile2 就不装（会让内核拿错 initrd） */
     *stage = "initrd";
     {
         EFI_DEVICE_PATH *dp = (EFI_DEVICE_PATH *)&initrd_dp;
@@ -142,7 +142,7 @@ EFI_STATUS gk3_linux_boot(const gk3_linux *L, gk3_pre_start_fn pre_start, const 
     gk3_logf("handoff: initrd %llu bytes on LINUX_EFI_INITRD_MEDIA LoadFile2 (handle %p)\n",
              (unsigned long long)L->initrd_len, initrd_h);
 
-    /* 4. LoadOptions：linux.c:133-136 —— Size 是字节数、含结尾 NUL */
+    /* 4. LoadOptions：同 linux.c 的 linux_exec —— Size 是字节数、含结尾 NUL */
     *stage = "LoadOptions";
     li->LoadOptions = (void *)L->cmdline;
     li->LoadOptionsSize = (UINT32)((gk3_strlen16(L->cmdline) + 1) * sizeof(CHAR16));

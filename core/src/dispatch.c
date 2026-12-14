@@ -40,12 +40,12 @@ void gk3_dispatch_plan(const gk3_bcb_info *bi, uint8_t *rec, uint8_t slot, bool 
         out->action = GK3_DISP_NONE;
         return;
     case GK3_BCB_UNKNOWN:
-        out->action = GK3_DISP_CLEAR;       /* 不清会堵住 init 的写入通道（reboot.cpp:923-937） */
+        out->action = GK3_DISP_CLEAR;       /* 不清会堵住 init 的写入通道（reboot.cpp 的 CommandIsPresent） */
         return;
     case GK3_BCB_BOOTLOADER:
     case GK3_BCB_FASTBOOT:
     case GK3_BCB_RECOVERY:
-        /* fastbootd 也是进入时就清（fastboot/fastboot.cpp:96）。recovery 类同样由入口先清、不留给执行端：
+        /* fastbootd 也是进入时就清（fastboot/fastboot.cpp 的 StartFastboot）。recovery 类同样由入口先清、不留给执行端：
          * 执行端没有 recovery ramdisk 能做的事（只有菜单），留着它只会让执行端缺失 / 崩溃时
          * 每次开机都被送回来 */
         out->clear_bcb_first = true;

@@ -1,6 +1,6 @@
 /* libgk3core：GK3 记录（misc 偏移 8 KiB，2048 字节；布局见 gk3core.h）。
  *
- * 位置依据：bootloader_message.h:24-30 把 2K–16K 划给 "Vendor's bootloader"，我们就是这个
+ * 位置依据：bootloader_message.h 开头的 misc 空间划分把 2K–16K 划给 "Vendor's bootloader"，我们就是这个
  * vendor bootloader；实机 2026-10-05 读出 2K+32 到 32K 全零（test/vectors/misc-*.bin）。
  * 规则：先算 CRC、写完读回；CRC 无效视为"无记录"，不影响启动。 */
 #include "gk3core.h"
