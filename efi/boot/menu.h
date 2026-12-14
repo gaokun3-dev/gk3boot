@@ -1,7 +1,7 @@
-/* gk3boot 的启动菜单（README.md §5.5、§5.6，规格 8.3–8.6）。只管画面与输入，选了之后怎么做由 gk3boot.c 决定。
+/* gk3boot 的启动菜单（README.md §5.5、§5.6）。只管画面与输入，选了之后怎么做由 gk3boot.c 决定。
  *
- * 两种：开机时按着电源键再按音量键调出的菜单（规格 8.2；按键电平由 efi/lib/gk3keys.c 读，判定在 libgk3core 的
- * gk3_keys_menu），与 Android 无法启动时的 fail-open 菜单（标题换成"无法启动 Android"，下面列出原因，规格 8.6）。 */
+ * 两种：开机时按着电源键再按音量键调出的菜单（按键电平由 efi/lib/gk3keys.c 读，判定在 libgk3core 的
+ * gk3_keys_menu），与 Android 无法启动时的 fail-open 菜单（标题换成"无法启动 Android"，下面列出原因）。 */
 #ifndef GK3BOOT_MENU_H
 #define GK3BOOT_MENU_H
 
@@ -18,7 +18,7 @@ typedef enum {
 } gk3_pick;
 
 #define GK3_PICK_BIT(p) (1u << (p))
-#define GK3_MENU_IDLE_SEC 300u     /* 连续这么久没有输入就关机（规格 8.4 第 7 步） */
+#define GK3_MENU_IDLE_SEC 300u     /* 连续这么久没有输入就关机 */
 
 const char *gk3_pick_name(gk3_pick p);
 

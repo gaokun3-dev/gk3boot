@@ -4,7 +4,7 @@
  * 只用 gnu-efi 的【头文件】（类型、协议结构体）和 crt0 / 自重定位（libgnuefi.a），
  * 不链接 libefi：GUID 一律在这里自己定义（出处是 refs/edk2 与 refs/systemd-v257 的行号），
  * 格式化、设备路径转文字也自己写 —— 这样不随 gnu-efi 版本里 lib 的命名漂移，
- * 以后入口也能整块搬过去（设计稿 §4.1）。
+ * 以后入口也能整块搬过去。
  *
  * 约束同 libgk3core：不调 libc；内存只从 BS->AllocatePool / AllocatePages 来。
  */
@@ -121,7 +121,7 @@ void gk3_log_sync(void);
 
 /* 日志文件：在 dev（自己所在 ESP 的句柄）上的 dir（如 u"\\EFI\\gk3boot\\log"，逐级按需创建）里
  * 找第一个不存在的 <prefix><n>.txt（n 从 0 递增、不覆盖，n < max）建出来，挂成 gk3_lg 的文件 sink。
- * 从 gk3probe.c 的 step_open_log 抽出来的同一套规则（探针本身保持原样，它是 E3 上机验过的那份）。
+ * 从 gk3probe.c 的 step_open_log 抽出来的同一套规则（探针本身保持原样，它是上机验证过的那份）。
  * 失败只记一行 "!! …" 并返回 false —— 写日志失败绝不能让调用方停下。 */
 typedef struct {
     EFI_HANDLE dev;
@@ -195,7 +195,7 @@ EFI_STATUS gk3_dir_each(EFI_HANDLE dev, const CHAR16 *path, gk3_dir_cb cb, void 
 /* 把 dev 上的整个文件读进新分配的整页缓冲（gk3_free_pages(*out, *out_len) 释放）。只读。
  * 0 字节或超过 max 返回 EFI_BAD_BUFFER_SIZE（执行端 initramfs 有 4 MiB 预算，读到离谱的大小就不要用）。 */
 EFI_STATUS gk3_file_read(EFI_HANDLE dev, const CHAR16 *path, void **out, size_t *out_len, size_t max);
-/* dev 上 path 是一个非空的普通文件 ⇒ SUCCESS（只 Open + GetInfo，不读内容；S15 判 bootmgfw.efi 在不在用：
+/* dev 上 path 是一个非空的普通文件 ⇒ SUCCESS（只 Open + GetInfo，不读内容；最初用于判断 bootmgfw.efi 在不在：
  * systemd-boot 生成 auto-windows 也只看它能不能 Open，boot.c:1978-1982、:2146-2148）。不在 / 是目录 / 0 字节 ⇒ NOT_FOUND。只读。 */
 EFI_STATUS gk3_file_exists(EFI_HANDLE dev, const CHAR16 *path);
 /* LoadedImage->FilePath 里的 Media/FilePath 节点拼成路径，去掉文件名，留目录（以 '\' 结尾，'/' 换成 '\'）：

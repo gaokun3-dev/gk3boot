@@ -1,6 +1,6 @@
 /* libgk3core：misc_virtual_ab_message（misc 偏移 32 KiB，只读）。
  * bootloader_message.h:88-94、:118-119；语义 libboot_control.cpp:422-440。
- * 入口从不写它：libsnapshot 经 HAL 同步 merge_status（§2.3），bootloader 只读。 */
+ * 入口从不写它：libsnapshot 经 HAL 同步 merge_status，bootloader 只读。 */
 #include "gk3core.h"
 
 void gk3_vab_parse(const uint8_t *m, gk3_vab *out)

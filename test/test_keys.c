@@ -1,4 +1,4 @@
-/* 开机菜单的触发（规格 8.2，core/src/keys.c）：假的时间线 —— 每个键按下、松开的时刻，sleep 推进假时钟。 */
+/* 开机菜单的触发（README §5.5，core/src/keys.c）：假的时间线 —— 每个键按下、松开的时刻，sleep 推进假时钟。 */
 #include "t.h"
 
 typedef struct {

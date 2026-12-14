@@ -546,7 +546,7 @@ static void t_failed_skip(void)
           !gk3_s1_scan_skip(rec, false, NULL, "V1"), "记录无效：不读版本块，登记里的版本跳过");
 }
 
-/* 写回失败之后的目录扫描（评审 A2）：第一级把记录换回读到的那份再排除。采纳登记时内存里的 trial_ver 被登记的版本
+/* 写回失败之后的目录扫描：第一级把记录换回读到的那份再排除。采纳登记时内存里的 trial_ver 被登记的版本
  * 覆盖，那份记录没写进 misc；拿它排除，盘上失败的版本就会经扫描加载（它若开机即卡死，每次开机都重复）。 */
 static void t_nowrite_scan(void)
 {

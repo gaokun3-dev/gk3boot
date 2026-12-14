@@ -7,8 +7,7 @@
  *                                    PEC 为 CRC-8（多项式 0x07、初值 0），覆盖 70 请求帧 71 err len data…
  *                                    （70/71 是 EC 地址 0x38 的写/读地址字节）。没有回包数据的命令回 err PEC，
  *                                    固件的 HwEcDataCheck 另走一支（0x4284），这里不支持
- *   重试  失败最多试 3 次、间隔 20 ms（HwEcLib 0x2360）
- * 调查与依据见工作区 experiments/ec-boot-watchdog-20261213/REPORT.md。 */
+ *   重试  失败最多试 3 次、间隔 20 ms（HwEcLib 0x2360） */
 #include "gk3core.h"
 
 uint8_t gk3_ec_crc8(uint8_t crc, const uint8_t *p, size_t n)

@@ -1,4 +1,4 @@
-/* BCB 分派的决定（§4.3.4、§4.10）+ GK3 记录里 S5 动作模式新用的字段。 */
+/* BCB 分派的决定（含首跑迁移）+ GK3 记录里动作模式用到的字段。 */
 #include "t.h"
 
 static void plan_rec(uint8_t *rec, const uint8_t *bcb, bool recovery, gk3_disp_plan *p)
@@ -123,7 +123,7 @@ void test_dispatch(void)
     plan_for(rec, bcb, &p);
     CHECK(p.action == GK3_DISP_WIPE_CAP && p.count == GK3_WIPE_MAX_ENTRIES + 1, "同一份 wipe 第 4 次 → 入口自己清");
     CHECK(gk3_rec_dispatch_why(rec) == GK3_BCB_WIPE, "分派记录的 why = wipe（执行端免确认判据读它）");
-    /* ok_streak（偏移 27，S7c 的 bootloop 判据）：独立的一个字节，读写不碰别的字段 */
+    /* ok_streak（偏移 27，bootloop 判据）：独立的一个字节，读写不碰别的字段 */
     {
         uint8_t before[GK3_REC_SIZE];
         memcpy(before, rec, sizeof(before));
@@ -165,7 +165,7 @@ void test_dispatch(void)
         gk3_bcb_write_recovery(bcb, a, 1);
     }
     plan_for(rec, bcb, &p);
-    CHECK(p.action == GK3_DISP_EXECUTOR && p.why == GK3_BCB_RECOVERY && p.clear_bcb_first, "其他 recovery → 菜单（入口先清，S7c）");
+    CHECK(p.action == GK3_DISP_EXECUTOR && p.why == GK3_BCB_RECOVERY && p.clear_bcb_first, "其他 recovery → 菜单（入口先清）");
     /* 未知命令：清掉，不计次 */
     memset(bcb, 0, sizeof(bcb));
     memcpy(bcb, "boot-quiescent", 14);
@@ -174,7 +174,7 @@ void test_dispatch(void)
     CHECK(p.action == GK3_DISP_CLEAR && p.why == GK3_BCB_UNKNOWN && gk3_rec_dispatch_count(rec) == 0,
           "boot-quiescent → 清掉，不进执行端");
 
-    /* S5 动作模式新用的字段：flags 的回落位、bcb_seen（偏移 356），都进 CRC、不碰别的字段 */
+    /* 动作模式用到的字段：flags 的回落位、bcb_seen（偏移 356），都进 CRC、不碰别的字段 */
     gk3_rec_init(rec);
     gk3_rec_migrate(rec, bcb, 1);
     gk3_rec_set_flag(rec, GK3_REC_F_IN_FALLBACK, true);

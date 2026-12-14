@@ -476,7 +476,7 @@ def sc_prompt_reset(a):
         if "This erases ALL user data" not in vm.text:
             raise Fail("二次确认页没有警告")
         vm.key("power"); sel(vm, "main", "reboot")
-        # 主菜单上的状态：gk3-fbi 从夹具盘的 misc 里认出了 RescueParty 的 BCB
+        # 主菜单上的状态：gk3-fbi 从测试盘的 misc 里认出了 RescueParty 的 BCB
         if "BCB:     prompt_wipe" not in vm.text:
             raise Fail("主菜单的状态里没有 BCB: prompt_wipe")
         vm.key("down"); vm.key("down"); sel(vm, "main", "reset")
@@ -617,7 +617,7 @@ def main():
     a.disk_prompt = os.path.join(a.work, "disk-prompt.img")
     m[0:2048] = fixture.bcb_recovery("--prompt_and_wipe_data", "--reason=RescueParty", "--locale=en-US")
     mkdisk(a.disk_prompt, bytes(m))
-    print("▶ 夹具盘：misc PARTUUID %s（实机向量），另有同 PARTUUID 的第二块、BCB=wipe、BCB=prompt_wipe 各一块" % a.partuuid)
+    print("▶ 测试盘：misc PARTUUID %s（实机向量），另有同 PARTUUID 的第二块、BCB=wipe、BCB=prompt_wipe 各一块" % a.partuuid)
 
     fails = 0
     for n, f in SCENARIOS:

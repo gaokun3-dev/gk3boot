@@ -1,4 +1,4 @@
-/* gk3-fastbootd：USB 传输（FunctionFS），fastboot-design §4.2.1、§4.7。
+/* gk3-fastbootd：USB 传输（FunctionFS）。
  *
  * 描述符照抄设备端上游 refs/lineage-system-core/fastboot/device/usb_client.cpp:31-286：
  *   接口 0xff/0x42/0x03（主机端判据 fastboot/fastboot.cpp:244），两个 bulk 端点（v2 描述符两端同号 1，
@@ -9,7 +9,7 @@
  *   不在 /init 之下单独跑时（开发 / 别的 initramfs）也可以 --usb 让本进程自己建（以下几行是那条路径）：
  *   g1，18D1:4EE0（refs/aosp-build/target/product/base_vendor.mk:33-35 的 fastboot PID），一个 ffs.fastboot 函数，
  *   functionfs 挂到 /dev/usb-ffs/fastboot，描述符写进 ep0 之后才写 UDC（顺序反了 UDC 绑不上）。
- *   序列号 gaokun3（与 adb gadget 一致，init.gaokun3.usb.rc；U5 未定）。
+ *   序列号 G.serial：cmdline 的 gk3.serialno，没有时为 gaokun3（与 adb gadget 一致，init.gaokun3.usb.rc）。
  * role：/sys/class/usb_role/<udc>-role-switch/role 已经是 device 就不写，不是才写一次 —— 与
  *   Android 的 USB 端口 HAL（device/huawei/gaokun3/usb/Port.h）同一个文件。【绝不】unbind / rebind dwc3（patch 0012:13，#52）。
  * 同步 read/write（不用 aio）：fastboot 是单通道、主机驱动的同步协议，每次读满一个命令或一段数据。

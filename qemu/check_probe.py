@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""判一次夹具运行的 PASS / FAIL：串口输出 + 探针写在 ESP 上的日志。
+"""判一次 QEMU 测试运行的 PASS / FAIL：串口输出 + 探针写在 ESP 上的日志。
 
   check_probe.py --scenario first|second|broken --serial SERIAL.log --manifest manifest.json \\
                  --logfile log-N.txt --log-n N --bootcount +2-1

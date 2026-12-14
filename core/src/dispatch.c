@@ -1,6 +1,6 @@
-/* libgk3core：BCB 分派的决定（设计稿 §4.3.4 的表 + §4.10 首跑迁移）。只决定、不写盘。
+/* libgk3core：BCB 分派的决定（README §5.2 第 4 条，含首跑迁移）。只决定、不写盘。
  *
- * 分派开关默认关（E-K7：开关必须与执行端 S7、迁移同版发布）。S7c 起开关打开时入口真的按这里的决定
+ * 分派开关缺省开（efi/Makefile 的 DISPATCH_DEFAULT；开关必须与执行端、迁移同版发布）。开关打开时入口按这里的决定
  * 去执行端（gk3boot.c 的 step_dispatch / boot_executor）；执行端缺失或加载失败则只记录、照常启动 Android。 */
 #include "gk3core.h"
 
@@ -27,7 +27,7 @@ void gk3_dispatch_plan(const gk3_bcb_info *bi, uint8_t *rec, uint8_t slot, bool 
 {
     gk3_memset(out, 0, sizeof(*out));
     out->why = bi->kind;
-    /* §4.10：迁移标记写入之前的 BCB 一律只清不执行（BCB 为空也要置标记） */
+    /* 首跑迁移：迁移标记写入之前的 BCB 一律只清不执行（BCB 为空也要置标记） */
     if (!gk3_rec_migrated(rec)) {
         out->action = GK3_DISP_MIGRATE;
         return;
@@ -45,9 +45,9 @@ void gk3_dispatch_plan(const gk3_bcb_info *bi, uint8_t *rec, uint8_t slot, bool 
     case GK3_BCB_BOOTLOADER:
     case GK3_BCB_FASTBOOT:
     case GK3_BCB_RECOVERY:
-        /* fastbootd 也是进入时就清（fastboot/fastboot.cpp:96）。recovery 类在设计稿 §4.3.4 里写的是"由执行端清"，
-         * S7c 改成入口先清：执行端没有 recovery ramdisk 能做的事（只有菜单），留着它只会让执行端缺失 / 崩溃时
-         * 每次开机都被送回来（S7b README 的未决项） */
+        /* fastbootd 也是进入时就清（fastboot/fastboot.cpp:96）。recovery 类同样由入口先清、不留给执行端：
+         * 执行端没有 recovery ramdisk 能做的事（只有菜单），留着它只会让执行端缺失 / 崩溃时
+         * 每次开机都被送回来 */
         out->clear_bcb_first = true;
         break;
     case GK3_BCB_WIPE:

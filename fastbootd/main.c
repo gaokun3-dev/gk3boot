@@ -13,16 +13,16 @@
  * SIGTERM / SIGINT：等手上那条命令做完（拿命令锁）再以 128+信号 退出，不在写盘中途停下（/init 3 秒后才 SIGKILL）。
  *
  *   gk3-fastbootd [选项]
- *     --wipe-data [--confirm]  子命令：恢复出厂（boot-entry-design §4.4.3）。不带 --confirm 时自己判"免二次确认"
+ *     --wipe-data [--confirm]  子命令：恢复出厂（README §6.4）。不带 --confirm 时自己判"免二次确认"
  *     --clear-bcb         子命令：只清 BCB（0–2 KiB），写后读回
- *     --loader-menu       子命令：写 BLI 变量 LoaderConfigTimeoutOneShot=menu-force（规格 8.11、9.1），读回；不碰盘
- *     --clear-oneshot     子命令：LoaderEntryOneShot 等于 LoaderEntrySelected 时删除它（规格 9.2，关机之前）；不碰盘
+ *     --loader-menu       子命令：写 BLI 变量 LoaderConfigTimeoutOneShot=menu-force（README §6.3），读回；不碰盘
+ *     --clear-oneshot     子命令：LoaderEntryOneShot 等于 LoaderEntrySelected 时删除它（README §5.7，关机之前）；不碰盘
  *     --efivars=<目录>    efivarfs 的位置（缺省 /sys/firmware/efi/efivars；主机测试给一个普通目录）
  *     --usb               起 USB 传输（缺省开）；不带 --usb-nosetup 时本进程自己建 configfs gadget g1 + 绑 UDC（开发用）
  *     --no-usb            不起 USB
  *     --usb-nosetup       gadget 与 functionfs 已由 /init 建好：只写描述符，不碰 UDC、不碰 role
  *     --ffs=<目录>        FunctionFS 挂载点（缺省 $GK3_FFS，再缺省 /dev/usb-ffs/fastboot）
- *     --udc=<名字>        缺省 $GK3_UDC，再缺省 a600000.usb（boot-entry-design §4.4.1：只用 port0；只在自己建 gadget 时用）
+ *     --udc=<名字>        缺省 $GK3_UDC，再缺省 a600000.usb（只用 port0；只在自己建 gadget 时用）
  *     --tcp[=<端口>]      起 TCP 传输（缺省 5554）。不给时看 cmdline 的 gk3.fbtcp=1；发布默认关
  *     --cmdline=<文件>    代替 /proc/cmdline（测试）
  *     --disk=<路径>       直接指定目标盘（整盘节点或镜像文件；测试 / 开发）。仍要过六个名字的唯一性检查
@@ -30,13 +30,13 @@
  *     --esp-dir=<目录>    把一个已有目录当 ESP 根（不挂载；只给没有 loop 设备的主机测试用）
  *     --rundir=<目录>     私有目录（mknod 的节点、ESP 挂载点），缺省 /run/gk3-fastbootd
  *     --status=<文件>     状态文件（缺省 $GK3_RUN/fastbootd.status；都没有就不写）
- *     --max-download=<字节> 缺省 0x20000000（512 MiB，fastboot-design §4.5）
+ *     --max-download=<字节> 缺省 0x20000000（512 MiB）
  *     --test-reboot=<文件> 重启类命令只把意图（reboot / bootloader / fastboot / recovery / poweroff / restart / menu）
  *                         追加进文件、不退出（离线测试）
  *     --log=<文件>        日志另写一份文件；--kmsg 写 /dev/kmsg
  *     --no-entry          不处理进入时的 BCB（测试）
  *     --version
- *   读的 cmdline 键（boot-entry-design §4.4.1，由 gk3boot 的 gk3_cmdline_fastboot 拼）：
+ *   读的 cmdline 键（README §5.4，由 gk3boot 的 gk3_cmdline_fastboot 拼）：
  *     gk3.why=<…>  gk3.slot=<a|b|0|1>  gk3.bootver=<…>  gk3.disk=<misc 的 PARTUUID>  gk3.esp=<ESP 的 PARTUUID>
  *     gk3.dispatch=1（拉起本执行端的 gk3boot 开着 BCB 分派 ⇒ 重启类命令写 BCB + 冷重启；否则原地）
  *     gk3.fbtcp=1（打开 TCP）  gk3.serialno=<…>（可选，缺省 gaokun3）
@@ -310,7 +310,7 @@ int main(int argc, char **argv)
     pthread_create(&th[nth++], NULL, signal_thread, &sigs);
     fb_status("starting");
 
-    /* 不挂起（fastboot-design §4.7）：initramfs 里本来没人写 /sys/power/state，这里再拿一把 wakelock 作保险 */
+    /* 不挂起：initramfs 里本来没人写 /sys/power/state，这里再拿一把 wakelock 作保险 */
     {
         int fd = open("/sys/power/wake_lock", O_WRONLY | O_CLOEXEC);
         if (fd >= 0) {

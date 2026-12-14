@@ -1,6 +1,6 @@
-/* libgk3core：GPT（UEFI 2.10 §5.3）。只解析主表，不读备份、不修表（§4.9：GPT 只读、只信主表）。
+/* libgk3core：GPT（UEFI 2.10 §5.3）。只解析主表，不读备份、不修表（GPT 只读、只信主表）。
  *
- * 为什么不用固件的 EFI_PARTITION_INFO：PartitionDxe 在主备不一致时会自己写盘修备份表（§2.1），
+ * 为什么不用固件的 EFI_PARTITION_INFO：PartitionDxe 在主备不一致时会自己写盘修备份表，
  * 而我们要的"名字唯一"判据它不提供；入口自己解析主表，行为在 QEMU / 主机测试里可复现。 */
 #include "gk3core.h"
 

@@ -47,7 +47,7 @@ const char *gk3_disk_open(gk3_disk *d, EFI_HANDLE esp_handle, bool writable)
         }
     }
     gk3_free(hs);
-    /* 设计稿 §4.2 第 1 步：本盘找不到（或不唯一）时要扫所有整盘；这一版直接算失败 */
+    /* 本盘找不到（或不唯一）时本可以改扫所有整盘；这一版不扫，直接算失败 */
     if (matches != 1) {
         gk3_snprintf(why, sizeof(why), "whole-disk candidates for own ESP: %llu (expected 1)",
                      (unsigned long long)matches);

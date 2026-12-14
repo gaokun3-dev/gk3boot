@@ -3,7 +3,7 @@
  *    （:328-356）逐条转写的参照实现做随机对拍；差异只允许出现在"priority 0 但 tries>0/successful"
  *    （我们从严判不可启动，见 gk3core.h）。
  *  - HAL 侧原语（set_active 等）与真正的 libboot_control.cpp 逐字节对拍在 test_upstream.cpp。
- *  - 回滚时序：§4.3.2-7 的"setActive 给 6 次、扣完回旧槽"。 */
+ *  - 回滚时序："setActive 给 6 次、扣完回旧槽"。 */
 #include "t.h"
 
 /* —— GBL 参照实现（转写，不改语义）——
@@ -124,7 +124,7 @@ void test_bcab(void)
     gk3_select_slot(bc, 1, GK3_MERGE_NONE, &sel);
     CHECK(sel.kind == GK3_SEL_BOOT && sel.slot == 0 && !sel.decremented && !sel.fallback, "实机：启动 _a、不写");
 
-    /* —— 回滚时序（§4.3.2-7）：HAL setActive(b) → b 15/6；不确认 → b 启动 6 次后回到 a —— */
+    /* —— 回滚时序：HAL setActive(b) → b 15/6；不确认 → b 启动 6 次后回到 a —— */
     CHECK_EQ(gk3_bcab_set_active(bc, 1, 0), GK3_OK);
     slot(bc, 0, &s);
     CHECK(s.priority == 14 && s.successful, "旧槽降到 14、成功位不动");
@@ -193,7 +193,7 @@ void test_bcab(void)
           "控制位解码");
     CHECK(bc[10] == 0x01 && bc[9] == 0x6A, "merge_status 的最高位在字节 10 的 bit0（得 %02x %02x）", bc[9], bc[10]);
 
-    /* —— 安装器初始化（§4.7） —— */
+    /* —— 安装器初始化 —— */
     gk3_bcab_init_install(bc, 0);
     {
         static const uint8_t want[28] = {'_', 'a', 0, 0, 0x42, 0x43, 0x41, 0x42, 1, 2, 0, 0, 0x6f, 0, 0, 0};

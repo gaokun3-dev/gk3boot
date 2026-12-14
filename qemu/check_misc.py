@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""判 gk3boot 一次启动前后 misc（前 64 KiB）的变化 —— 动作模式的写盘范围与内容（设计稿 §4.12 "写盘范围最小"）。
+"""判 gk3boot 一次启动前后 misc（前 64 KiB）的变化 —— 动作模式的写盘范围与内容（写盘范围要最小）。
 
   check_misc.py BEFORE.bin AFTER.bin [--bcab 'a=14/1/ok b=15/2'] [--rec-streak N] [--rec-flags N]
                 [--rec-event fallback:a:1] [--rec-has-event s2_fallback:-:9 ...] [--rec-events N] [--rec-bcb-seen]
@@ -17,7 +17,7 @@ import zlib
 fails = 0
 EV = {1: "fallback", 2: "boot_corrupt", 3: "bcb_dropped", 4: "wipe_failed", 5: "refused_merging", 6: "bootloop",
       7: "noslot", 8: "migrated", 9: "bcb_ignored",
-      10: "default_reset", 11: "intent_dropped", 12: "to_windows", 13: "default_set",   # 10–13：S15双系统
+      10: "default_reset", 11: "intent_dropped", 12: "to_windows", 13: "default_set",   # 10–13：停用的双系统事件
       14: "recovery_loop", 15: "s2_trial_failed", 16: "s2_fallback"}   # 15–16：两级加载
 
 
@@ -83,12 +83,12 @@ def main():
     ap.add_argument("--rec-events", type=int, help="事件环里的条数")
     ap.add_argument("--rec-bcb-seen", action="store_true", help="bcb_seen = CRC32(BCB)（分派关时记下的那份）")
     ap.add_argument("--rec-dispatch", help="分派记录 why:count（why 是 gk3_bcb_kind 的数值，wipe = 3），如 3:1")
-    ap.add_argument("--rec-ok-streak", type=int, help="偏移 27 的 ok_streak（S7c 的 bootloop 判据）")
-    ap.add_argument("--bcb-cleared", action="store_true", help="BCB（0–2 KiB）允许变，且之后必须整份全零（S7c 分派清掉）")
+    ap.add_argument("--rec-ok-streak", type=int, help="偏移 27 的 ok_streak（bootloop 判据）")
+    ap.add_argument("--bcb-cleared", action="store_true", help="BCB（0–2 KiB）允许变，且之后必须整份全零（分派清掉）")
     ap.add_argument("--rec-has-event", action="append", default=[],
                     help="事件环里有这样一条（不论新旧）code:slot:aux，如 s2_fallback:-:9")
     ap.add_argument("--rec-retired-zero", action="store_true",
-                    help="停用字段（21、22、360、361、flags bit2）全部清零（规格 4.2：第二级写记录时清）")
+                    help="停用字段（21、22、360、361、flags bit2）全部清零（第二级写记录时清）")
     ap.add_argument("--s2", action="append", default=[],
                     help="第二级版本块的字段 = 值：cur trial state(none|pending|failed) left slot(a|b|any) req(16 位十六进制) "
                          "last layout")

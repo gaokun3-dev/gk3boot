@@ -14,7 +14,7 @@
  *   GBL gbl-mainline e8577449（refs/gbl）、
  *   bootable/recovery lineage-23.0（refs/lineage-bootable-recovery）。
  *   crDroid 真实树（构建机 ~/crdroid）2026-10-05 已核对 bootloader_control 布局、BOOT_CTRL_MAGIC、
- *   misc 偏移常量与上述一致（S1，scratchpad/s1-grep.txt）。
+ *   misc 偏移常量与上述一致。
  */
 #ifndef GK3CORE_H
 #define GK3CORE_H
@@ -38,7 +38,7 @@ typedef enum {
     GK3_ECRC,       /* CRC 不对 */
     GK3_ERANGE,     /* 偏移 / 长度越界（含算术溢出） */
     GK3_ENOENT,     /* 按名字找不到 */
-    GK3_EDUP,       /* 名字重复 —— 有歧义就不能用（§4.2 第 1 步） */
+    GK3_EDUP,       /* 名字重复 —— 有歧义就不能用 */
     GK3_ENOSPC,     /* 调用方给的缓冲区不够 */
     GK3_EVERIFY,    /* 写后读回不一致 */
     GK3_ESLOTS,     /* nb_slot 不是 2 */
@@ -125,7 +125,7 @@ typedef struct {
 /* 解析主 GPT：hdr_block 是 LBA 1 的一整块；entries 是从 entries_lba 起读出的表
  * （长度 ≥ num_entries*entry_size，可先调 gk3_gpt_parse_header 得到要读多少）。
  * 校验：签名、revision 1.0、header_size ∈ [92, min(block_size,512)]、头 CRC、my_lba==1、
- *       usable 区间、表项大小 128·2^n、表 CRC、表不压 usable 区。备份表不读不修（§4.9）。
+ *       usable 区间、表项大小 128·2^n、表 CRC、表不压 usable 区。备份表不读不修（GPT 只读、只信主表）。
  * gk3_gpt 里的 entries 指针指回调用方的缓冲区，用完之前别释放。 */
 gk3_err gk3_gpt_parse_header(const uint8_t *hdr_block, uint32_t block_size, gk3_gpt *out);
 gk3_err gk3_gpt_parse_mem(const uint8_t *hdr_block, uint32_t block_size, const uint8_t *entries,
@@ -151,11 +151,11 @@ void gk3_guid_str(const uint8_t g[16], char out[37]);
 #define GK3_MISC_BCB_SIZE       2048u
 #define GK3_MISC_BCAB_OFF       2048u   /* offsetof(bootloader_message_ab, slot_suffix)，libboot_control.cpp:48 */
 #define GK3_MISC_BCAB_SIZE      32u
-#define GK3_MISC_GK3_OFF        8192u   /* 设计稿 §4.5：vendor bootloader 区（2K–16K）里 */
+#define GK3_MISC_GK3_OFF        8192u   /* 在 vendor bootloader 区（2K–16K）里 */
 #define GK3_MISC_GK3_SIZE       2048u
 #define GK3_MISC_WIPE_OFF       16384u
 #define GK3_MISC_SYSTEM_OFF     32768u  /* misc_virtual_ab_message 在系统区开头 */
-#define GK3_MISC_READ_SIZE      65536u  /* 入口一次读 0–64 KiB（§4.2 第 2 步） */
+#define GK3_MISC_READ_SIZE      65536u  /* 入口一次读 0–64 KiB */
 
 /* ------------------------------------------------------------------ BCB（bootloader_message） */
 
@@ -174,7 +174,7 @@ typedef enum {
     GK3_BCB_WIPE,           /* boot-recovery + --wipe_data（设置 → 清除所有数据） */
     GK3_BCB_PROMPT_WIPE,    /* boot-recovery + --prompt_and_wipe_data（RescueParty） */
     GK3_BCB_RECOVERY,       /* 其他 boot-recovery（含无参数、--update_package、--sideload、--wipe_cache、--rescue…） */
-    GK3_BCB_UNKNOWN,        /* boot-quiescent、boot-rescue、乱码、command 没有 NUL → 记录并清掉（§4.3.4） */
+    GK3_BCB_UNKNOWN,        /* boot-quiescent、boot-rescue、乱码、command 没有 NUL → 记录并清掉 */
 } gk3_bcb_kind;
 
 typedef struct {
@@ -232,7 +232,7 @@ typedef enum {
     GK3_MERGE_MERGING = 3, GK3_MERGE_CANCELLED = 4,
 } gk3_merge_status;  /* IBootControl 1.1 MergeStatus */
 
-/* 校验：magic、version==1、CRC、nb_slot==2（§4.3.2 第 1 条）。CRC 在 version 之后查，
+/* 校验：magic、version==1、CRC、nb_slot==2。CRC 在 version 之后查，
  * 所以返回值能分出是哪一项坏了。 */
 gk3_err gk3_bcab_validate(const uint8_t bc[32]);
 uint32_t gk3_bcab_crc(const uint8_t bc[32]);
@@ -253,10 +253,10 @@ gk3_err gk3_bcab_mark_successful(uint8_t bc[32], unsigned slot);
 gk3_err gk3_bcab_set_unbootable(uint8_t bc[32], unsigned slot);
 /* InitDefaultBootloaderControl（:115-182）：CRC 坏时 HAL 重建的那份；nb_slot 由调用方给（HAL 是 stat boot_x 数出来的）。 */
 void gk3_bcab_init_default(uint8_t bc[32], unsigned current_slot, unsigned nb_slot);
-/* 安装器初始化（§4.7）：目标槽 15/6/未成功，另一槽 0/0；nb_slot=2，suffix=目标槽。 */
+/* 安装器初始化：目标槽 15/6/未成功，另一槽 0/0；nb_slot=2，suffix=目标槽。 */
 void gk3_bcab_init_install(uint8_t bc[32], unsigned slot);
 
-/* —— 入口侧：选槽与扣 tries（§4.3.2，选法按 GBL slots/android.rs:280-305、:328-356） —— */
+/* —— 入口侧：选槽与扣 tries（README §5.2，选法按 GBL slots/android.rs:280-305、:328-356） —— */
 
 /* 可启动 = priority>0 且 (tries>0 或 successful)。
  * ⚠️ 与 GBL 差一点：GBL 不看 priority（priority 0 但 tries>0 的槽它也会选）；
@@ -303,23 +303,23 @@ void gk3_vab_parse(const uint8_t *msg, gk3_vab *out);
 /* libboot_control.cpp:422-440：SNAPSHOTTED 且 current_slot==source_slot 视为 NONE；无效消息视为 UNKNOWN。 */
 uint8_t gk3_vab_effective(const gk3_vab *v, unsigned current_slot);
 
-/* ------------------------------------------------------------------ GK3 记录（misc 8 KiB，§4.5） */
+/* ------------------------------------------------------------------ GK3 记录（misc 8 KiB，README §3.3） */
 
-/* 设计稿只列了字段，没定字节布局；这里是 v1 的定义（见 README.md）。2048 字节：
+/* v1 的字节布局（另见 README.md）。2048 字节：
  *   0    magic "GK3R"（u32 0x52334B47）
  *   4    version u16 = 1
  *   6    size u16 = 2048
  *   8    flags u32：bit0 已迁移；bit1 回落中；bit2 clean_poweroff（停用，位置保留：旧的"关机后转去 Windows"）
- *   12   dispatch_ver u32：迁移时的"分派版本"（§4.10）
+ *   12   dispatch_ver u32：迁移时的"分派版本"
  *   16   seq u32：事件序号计数
  *   20   boot_streak u8：连续未完成启动（入口 +1，开机完成清零）
  *   21   next_kind u8（停用，位置保留）：旧的双系统一次性意图，取值 0=none 1=sdboot-menu 2=slot 3=windows
  *   22   next_slot u8（停用，位置保留）
  *   23   dispatch_why u8（gk3_bcb_kind）
  *   24   dispatch_slot u8
- *   25   dispatch_count u8：同一份 BCB 连续进入次数（wipe 3 次上限，§4.3.4）
+ *   25   dispatch_count u8：同一份 BCB 连续进入次数（wipe 3 次上限）
  *   26   ev_head u8：事件环下一个写入位置
- *   27   ok_streak u8：【已确认的槽】连续未完成启动（bootloop 判据，S7c；入口维护：上一次开机完成过
+ *   27   ok_streak u8：【已确认的槽】连续未完成启动（bootloop 判据；入口维护：上一次开机完成过
  *        （boot_streak 已被 HAL 清零）就从 0 数；启动未确认的槽（扣 tries 的那条路）清零；进执行端清零）
  *   28   dispatch_digest[20]：分派时 BCB 的 SHA-1
  *   48   migrated_digest[20]：迁移时被清掉的 BCB 的 SHA-1
@@ -346,7 +346,7 @@ typedef enum {
     GK3_EV_WIPE_FAILED, GK3_EV_REFUSED_MERGING, GK3_EV_BOOTLOOP, GK3_EV_NOSLOT,
     GK3_EV_MIGRATED,
     GK3_EV_BCB_IGNORED,     /* 分派开关关着时看到一份新的非空 BCB：只记录、不消费（aux = gk3_bcb_kind） */
-    /* —— S15 双系统（§4.9.3、§4.9.4）；停用：不再产生，名字保留以便看旧事件 —— */
+    /* —— 双系统；停用：不再产生，名字保留以便看旧事件 —— */
     GK3_EV_DEFAULT_RESET,   /* 10 LoaderEntryDefault 不是合法值（不是 Windows 条目 id），入口删掉了它（= 默认 Android） */
     GK3_EV_INTENT_DROPPED,  /* 11 双系统意图作废：aux 1 next=windows / 2 clean_poweroff / 3 set_default；
                              *    slot 1 Android 有待办 / 2 没有 bootmgfw.efi / 3 写变量失败 */
@@ -358,7 +358,7 @@ typedef enum {
     GK3_EV_S2_FALLBACK,     /* 16 第二级不是按记录直接加载的：slot = 0xFF，aux = GK3_S1W_EV_AUX(gk3.s1why)；第二级追加 */
 } gk3_ev_code;
 
-/* 事件 GK3_EV_BOOT_CORRUPT（slot = 损坏的槽）的 aux：第二级读 boot_x 时发现的内容错误（规格 8.7） */
+/* 事件 GK3_EV_BOOT_CORRUPT（slot = 损坏的槽）的 aux：第二级读 boot_x 时发现的内容错误（README §5.3） */
 #define GK3_BOOTC_HEADER  1u  /* 头解析失败、头版本不是 2、total_size 不合理 */
 #define GK3_BOOTC_ID      2u  /* 按头算出的 SHA-1(id) 与头里的不符 */
 #define GK3_BOOTC_KERNEL  3u  /* 内核段不是 PE */
@@ -378,7 +378,7 @@ typedef struct {
     uint32_t aux;
 } gk3_event;
 
-/* 有效 = magic、version、size、CRC 都对。无效视为"无记录"，不影响启动（§4.5）。 */
+/* 有效 = magic、version、size、CRC 都对。无效视为"无记录"，不影响启动。 */
 gk3_err gk3_rec_validate(const uint8_t rec[GK3_REC_SIZE]);
 /* 全新一份（全零 + 头），不设迁移标记。 */
 void gk3_rec_init(uint8_t rec[GK3_REC_SIZE]);
@@ -392,7 +392,7 @@ void gk3_rec_set_flag(uint8_t *rec, uint32_t flag, bool on);
  * 只用来让同一份 BCB 只记一次事件 / 只写一次 ESP 日志（README §3.3）。 */
 uint32_t gk3_rec_bcb_seen(const uint8_t *rec);
 void gk3_rec_set_bcb_seen(uint8_t *rec, uint32_t crc);
-/* 首跑迁移（§4.10）：把 bcb 原文 / 摘要抄进记录、置迁移标记与分派版本、记一条 MIGRATED（BCB 非空时
+/* 首跑迁移（README §5.2 第 4 条）：把 bcb 原文 / 摘要抄进记录、置迁移标记与分派版本、记一条 MIGRATED（BCB 非空时
  * 另记 BCB_DROPPED）。不碰 bcb 本身 —— 清 BCB 是调用方的事（gk3_bcb_clear）。 */
 void gk3_rec_migrate(uint8_t *rec, const uint8_t *bcb, uint32_t dispatch_ver);
 void gk3_rec_migrated_command(const uint8_t *rec, char out[33]);
@@ -421,22 +421,22 @@ uint8_t gk3_rec_dispatch_enter(uint8_t *rec, gk3_bcb_kind why, uint8_t slot, con
 uint8_t gk3_rec_dispatch_count(const uint8_t *rec);
 gk3_bcb_kind gk3_rec_dispatch_why(const uint8_t *rec);
 /* 已确认槽的连续未完成启动（偏移 27）。boot_streak 的问题：OTA 新槽 6 次 tries 也会把它推过阈值，
- * 而那 6 次本该由 tries 自动回滚（E8）；bootloop 只管"已确认的槽之后反复起不来"（§4.3.3），所以另记一个。 */
+ * 而那 6 次本该由 tries 自动回滚；bootloop 只管"已确认的槽之后反复起不来"，所以另记一个。 */
 uint8_t gk3_rec_ok_streak(const uint8_t *rec);
 void gk3_rec_set_ok_streak(uint8_t *rec, uint8_t v);
 void gk3_rec_dispatch_digest(const uint8_t *rec, uint8_t out[20]);
 void gk3_rec_dispatch_reset(uint8_t *rec);
 
-/* ------------------------------------------------------------------ BCB 分派（§4.3.4、§4.10），只决定、不写盘 */
+/* ------------------------------------------------------------------ BCB 分派（README §5.2 第 4 条），只决定、不写盘 */
 
-#define GK3_DISPATCH_VER     1u     /* 迁移标记里记的"分派版本"（§4.10）；打开分派的那一版入口用它 */
+#define GK3_DISPATCH_VER     1u     /* 迁移标记里记的"分派版本"；打开分派的那一版入口用它 */
 #define GK3_WIPE_MAX_ENTRIES 3u     /* 同一份 wipe BCB 进执行端的上限，超过 → 入口自己清、event=wipe_failed */
-#define GK3_BOOTLOOP_THRESHOLD 5u   /* 已确认的槽连续这么多次没走到开机完成 → 下一次进执行端菜单 why=bootloop（§4.3.3） */
+#define GK3_BOOTLOOP_THRESHOLD 5u   /* 已确认的槽连续这么多次没走到开机完成 → 下一次进执行端菜单 why=bootloop */
 #define GK3_RECOVERY_MAX_ENTRIES 3u /* 同一份BCB交给recovery的上限，超过 → 先清BCB、进执行端菜单why=recovery_loop */
 
 typedef enum {
     GK3_DISP_NONE = 0,      /* BCB 空：正常启动（若有旧的分派计数就清掉） */
-    GK3_DISP_MIGRATE,       /* 还没迁移：只清 BCB、不执行，置迁移标记（§4.10） */
+    GK3_DISP_MIGRATE,       /* 还没迁移：只清 BCB、不执行，置迁移标记 */
     GK3_DISP_CLEAR,         /* boot-quiescent / boot-rescue / 乱码：原文记进 GK3、清掉、正常启动 */
     GK3_DISP_EXECUTOR,      /* 进执行端，why = kind */
     GK3_DISP_WIPE_CAP,      /* 同一份 wipe BCB 已进入 3 次仍没被清：入口自己清、event=wipe_failed、正常启动 */
@@ -454,7 +454,7 @@ typedef struct {
     uint8_t count;              /* EXECUTOR / WIPE_CAP：这份 BCB 第几次进入（gk3_rec_dispatch_enter 之后的值） */
 } gk3_disp_plan;
 
-/* 按 §4.3.4 的表决定这份 BCB 怎么处理。rec 必须是有效记录（无效时调用方先 gk3_rec_init）；
+/* 按 README §5.2 第 4 条决定这份 BCB 怎么处理。rec 必须是有效记录（无效时调用方先 gk3_rec_init）；
  * EXECUTOR / WIPE_CAP / RECOVERY / RECOVERY_LOOP分支会调gk3_rec_dispatch_enter改rec里的分派计数，NONE分支会清掉旧计数 ——
  * 改的都只是调用方的缓冲区，写不写回由调用方定。不碰BCB本身。
  * recovery：boot_<slot>的ramdisk带recovery（gk3_ramdisk_scan见到GK3_RD_FIRST_STAGE与GK3_RD_RECOVERY）。
@@ -627,7 +627,7 @@ bool gk3_s1_scan_skip(const uint8_t *rec, bool rec_ok, const gk3_s2req *req, con
 long gk3_s1_loadopts(const uint16_t *in, size_t in_chars, const char *s1ver, const char *ver, bool trial,
                      uint16_t why, uint16_t *out, size_t out_chars);
 
-/* ------------------------------------------------------------------ 开机菜单的触发（规格 8.2，core/src/keys.c） */
+/* ------------------------------------------------------------------ 开机菜单的触发（core/src/keys.c） */
 
 /* 三个键（第二级 efi/lib/gk3keys.c 读 PMIC 电平时也用这几个位） */
 #define GK3_KEY_POWER 0x1u
@@ -679,29 +679,29 @@ gk3_err gk3_bootimg_parse(const uint8_t *hdr, size_t hdr_len, uint64_t part_size
  * img 是整个镜像（≥ total_size）。不一致返回 GK3_EVERIFY。 */
 gk3_err gk3_bootimg_verify_id(const gk3_bootimg *b, const uint8_t *img, size_t img_len, uint8_t got[20]);
 
-/* ------------------------------------------------------------------ cmdline（§4.3.1、§4.4.1） */
+/* ------------------------------------------------------------------ cmdline（README §5.4） */
 
 /* 头里的 cmdline（512，NUL 结尾）直接接 extra_cmdline（1024）—— mkbootimg 把超过 511 字符的部分
  * 原样切到 extra，所以中间不加空格。返回长度；out 不够返回 -1。 */
 long gk3_bootimg_cmdline(const gk3_bootimg *b, char *out, size_t out_len);
 
 typedef struct {
-    unsigned slot;              /* 0/1 → androidboot.slot_suffix=_a/_b（必需，E-K3） */
+    unsigned slot;              /* 0/1 → androidboot.slot_suffix=_a/_b（必需） */
     const char *bootloader;     /* "gk3boot-<ver>"，NULL 不加 */
     const char *event;          /* androidboot.gk3boot.event，NULL 不加 */
     const char *s1;             /* androidboot.gk3boot.s1=<第一级的版本>（LoadOptions 的 gk3.s1）：只在经第一级启动时给，NULL 不加 */
     const char *dir;            /* androidboot.gk3boot.dir=<加载的版本目录>（gk3.ver）：同上 */
     bool trial;                 /* androidboot.gk3boot.trial=1：这次加载的是试启动版本（gk3.trial=1），false 不加 */
     const char *s1why;          /* androidboot.gk3boot.s1why=<gk3.s1why>：第一级不是按记录直接加载时给，NULL 不加 */
-    const char *mode;           /* androidboot.gk3boot.mode=observe|action（E4/E5 的观察模式要能从 Android 侧认出来），NULL 不加 */
+    const char *mode;           /* androidboot.gk3boot.mode=observe|action（观察模式要能从 Android 侧认出来），NULL 不加 */
     const char *streak;         /* androidboot.gk3boot.streak=<GK3 连续未完成启动计数>（动作模式），NULL 不加 */
-    const char *dispatch;       /* androidboot.gk3boot.dispatch=1：动作模式且 BCB 分派开着（S15：HAL 据此决定 Parts 的
+    const char *dispatch;       /* androidboot.gk3boot.dispatch=1：动作模式且 BCB 分派开着（HAL 据此决定 Parts 的
                                  * "重启到引导菜单"有没有用 —— 分派关时 reboot,bootloader 写的 BCB 只记录不执行）；NULL 不加 */
     const char *serialno;       /* androidboot.serialno（gk3_smbios_serial取到的整机序列号；init据此设ro.boot.serialno
                                  * 与ro.serialno，recovery里也一样）；NULL不加，由Android侧的serialno.rc决定 */
     bool force_normal_boot;     /* androidboot.force_normal_boot=1：boot镜像带recovery时的正常启动（first stage init
                                  * 见到它才切进first_stage_ramdisk/，否则进recovery）。base里的同名键总是去掉 */
-    bool quiet_screen;          /* 正常启动Android时屏幕上不出现文字，留着gk3boot画的开机Logo（规格8.12）：
+    bool quiet_screen;          /* 正常启动Android时屏幕上不出现文字，留着gk3boot画的开机Logo（README §5.10）：
                                  * drm_client_lib.active=（值留空）：内核不建任何DRM客户端，没有fbdev与fbcon，msm沿用固件
                                  * 画面直到SurfaceFlinger第一次用显示；quiet：EFI stub不在固件控制台上打字（它只认这个开关），
                                  * 内核控制台只打警告以上（dmesg照样完整）。base里已有的键照base的，不再追加 */
@@ -716,14 +716,14 @@ typedef struct {
     unsigned slot;              /* gk3.slot */
     const char *bootver;        /* gk3.bootver */
     const char *disk;           /* gk3.disk = misc 的 PARTUUID */
-    const char *esp;            /* gk3.esp = 入口自己所在 ESP 的 PARTUUID（S7c），NULL 不加 */
+    const char *esp;            /* gk3.esp = 入口自己所在 ESP 的 PARTUUID，NULL 不加 */
     bool dispatch;              /* gk3.dispatch=1：入口开着 BCB 分派（执行端据此决定重启类命令写不写 BCB） */
     bool fbtcp;                 /* gk3.fbtcp=1：执行端打开 TCP 5554（只来自条目 options，开发用；不认证） */
     const char *serialno;       /* gk3.serialno：执行端的USB序列号与getvar serialno（与Android的adb序列号相同）；
                                  * NULL不加，执行端用缺省值gaokun3 */
 } gk3_fastboot_args;
 
-/* 执行端用（§4.4.1）：去掉 androidboot.*、init=、firmware_class.path=（同 LiveCD 启动项
+/* 执行端用：去掉 androidboot.*、init=、firmware_class.path=（同 LiveCD 启动项
  * 的过滤，installer/tools/build/build-iso.sh 的 live_cmdline）、deferred_probe_timeout=、panic=、gk3.*，再追加
  * panic=10 gk3.mode=fastboot gk3.why= gk3.slot= gk3.bootver= gk3.disk= [gk3.esp=] [gk3.dispatch=1] [gk3.fbtcp=1]
  * [gk3.serialno=]。 */
@@ -767,7 +767,7 @@ gk3_err gk3_ramdisk_unpack(const uint8_t *in, size_t len, void *work, gk3_rd_sin
 gk3_err gk3_ramdisk_scan(const uint8_t *in, size_t len, void *work, unsigned want, unsigned *found,
                          gk3_rd_comp *comp);
 
-/* ------------------------------------------------------------------ 开机Logo（ACPI BGRT，规格8.12） */
+/* ------------------------------------------------------------------ 开机Logo（ACPI BGRT，README §5.10） */
 
 /* 固件开机时画的Logo，按ACPI的Boot Graphics Resource Table。 */
 typedef struct {

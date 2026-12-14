@@ -17,14 +17,14 @@ kind：
   linux     Debian 通用内核 + 测试 initramfs：/init 打出 /proc/cmdline、dtb 标记、initrd 标记后关机
   real      真 gaokun3 boot.img：它在 QEMU 里一行也不打（没有 PL011 驱动，zboot stub 也不出声），
             只能看 QEMU -d int 的记录里 CPU 有没有跑进内核虚拟地址；另核 cmdline 与实机逐字节
-  failopen  gk3boot 在 --stage 失败（规格 8.6）：写日志、原因上屏幕、显示 fail-open 菜单；gk3.menupick（--failopen-pick，
+  failopen  gk3boot 在 --stage 失败（README §5.6）：写日志、原因上屏幕、显示 fail-open 菜单；gk3.menupick（--failopen-pick，
             缺省 poweroff）当作在菜单里选的项。poweroff：由 gk3boot 关机，不写 OneShot、不复位，之后什么也不启动
 
 经第一级时 cmdline 的 androidboot.gk3boot.s1 / dir / trial / s1why 从期望的 LoadOptions（--load-options，缺省是
 manifest 里条目的 options）里的 gk3.s1 / gk3.ver / gk3.trial / gk3.s1why 推出。--entry 只给 v0.3.0 发布版的第二级用
 （legacy-* 场景）：它不认第一级的键，cmdline 带的是 androidboot.gk3boot.entry；它的分派开关缺省为 0（--dispatch-default 0）。
 
-cmdline 的期望值在这里用 Python 独立算一遍（mkbootimg 拼法 + 同名键去重 + 按 §4.3.1、规格 8.10 的顺序追加），
+cmdline 的期望值在这里用 Python 独立算一遍（mkbootimg 拼法 + 同名键去重 + 按 README §5.4 的顺序追加），
 不调 libgk3core —— 两边各算各的再对拍。逐条打印断言；有一条不过就退出码 1。
 """
 import argparse
@@ -92,7 +92,7 @@ def expected_cmdline(base, slot, version, event, entry, mode="observe", streak=N
     if entry:
         t.append("androidboot.gk3boot.entry=" + entry)       # v0.3.0 发布版
     if s1:
-        # 规格 8.10：经第一级时 s1 与 dir，试启动另有 trial=1，有 gk3.s1why 时原样传
+        # 经第一级时 s1 与 dir，试启动另有 trial=1，有 gk3.s1why 时原样传
         t.append("androidboot.gk3boot.s1=" + s1["s1"])
         if s1.get("dir"):
             t.append("androidboot.gk3boot.dir=" + s1["dir"])
@@ -104,11 +104,11 @@ def expected_cmdline(base, slot, version, event, entry, mode="observe", streak=N
     if streak is not None:
         t.append("androidboot.gk3boot.streak=%d" % streak)
     if dispatch:
-        t.append("androidboot.gk3boot.dispatch=1")   # S15：动作模式且分派开着
+        t.append("androidboot.gk3boot.dispatch=1")   # 动作模式且分派开着
     t.append("androidboot.serialno=" + FIXTURE_SERIAL)
     if fnb:
         t.append("androidboot.force_normal_boot=1")  # boot_x带recovery（first_stage_ramdisk/）且不是进recovery
-    # 规格 8.12：正常启动 Android（不是 recovery、第三方 Recovery，也不是 v0.3.0 发布版）时屏幕上不出现文字：
+    # README §5.10：正常启动 Android（不是 recovery、第三方 Recovery，也不是 v0.3.0 发布版）时屏幕上不出现文字：
     # 内核不建 DRM 客户端、EFI stub 不打字；boot.img 里已有的键照它的
     if not entry and event not in ("recovery", "menu-recovery", "fox"):
         if not has_drm:
@@ -156,7 +156,7 @@ def main():
     except OSError:
         lg = ""
     if a.espfull:
-        # 写日志失败不能挡启动（§4.12）：文件不该存在；屏幕上的 gk3_logf 行（不含只进文件的细节）照判
+        # 写日志失败不能挡启动：文件不该存在；屏幕上的 gk3_logf 行（不含只进文件的细节）照判
         ok(lg == "", "ESP 满：没有日志文件")
         has_full = re.search(r"^!! log: ESP free space \d+ bytes < 1048576, not writing$", s, re.M) and \
             re.search(r"^!! no log file \(screen only\); continuing$", s, re.M)
@@ -182,12 +182,13 @@ def main():
 
     if a.no_log:
         print("gk3boot 的日志：")
-        ok(lg == "", "动作模式正常路径：这次启动 ESP 上没有新日志（正常路径对 ESP 零写入，§4.12）")
+        ok(lg == "", "动作模式正常路径：这次启动 ESP 上没有新日志（正常路径对 ESP 零写入）")
     else:
         print("gk3boot 的日志（%s，%d 字节）：" % ("屏幕" if a.espfull else "ESP 上 " + a.logfile.split("/")[-1], len(lg)))
         ok(len(lg) > 0, "日志在")
     if lg:
-        has(lg, r"^gk3boot %s  \(S5: observe \+ action modes" % re.escape(a.version), "版本串 %s" % a.version)
+        # 0.3.0 及更早的发布版在括号里多一段说明（legacy 场景跑的是它）
+        has(lg, r"^gk3boot %s  \((S5: )?observe \+ action modes" % re.escape(a.version), "版本串 %s" % a.version)
         has(lg, r"^watchdog: 120 s armed$", "看门狗 120 秒")
         has(lg, r'^load_options: "%s"$' % re.escape(lo), "收到的 options：%s" % lo)
         if s1:
@@ -212,7 +213,7 @@ def main():
         has(lg, r"^!! FAIL-OPEN at %s: " % re.escape(a.stage), "在 %s 这一步 fail-open" % a.stage)
         has(lg, r"^gk3boot\.result=fail-open stage=%s " % re.escape(a.stage), "结果行 result=fail-open stage=%s" % a.stage)
         ok("handoff: LoadImage" not in lg, "没走到交接")
-        ok("LoaderEntryOneShot" not in lg, "没有写 LoaderEntryOneShot（规格 8.6 第 5 步）")
+        ok("LoaderEntryOneShot" not in lg, "没有写 LoaderEntryOneShot（fail-open 不把它写成别的条目）")
         print("串口输出：")
         p1 = pos(s, r"^!! FAIL-OPEN at %s" % re.escape(a.stage))
         ok(p1 >= 0, "屏幕上有 FAIL-OPEN（动作模式平时不上屏幕，fail-open 时上）")
@@ -228,7 +229,7 @@ def main():
     # —— 交接路径 ——
     slot = a.slot
     base = bootimg_cmdline(a.bootimg)
-    # 分派开（编译期缺省 1，规格 8.1；条目 options 里 gk3.dispatch=0|1 优先）且动作模式 ⇒ 多一项 androidboot.gk3boot.dispatch=1
+    # 分派开（编译期缺省 1；条目 options 里 gk3.dispatch=0|1 优先）且动作模式 ⇒ 多一项 androidboot.gk3boot.dispatch=1
     dv = opt_val(lo, "gk3.dispatch")
     disp = a.mode == "action" and (dv == "1" if dv in ("0", "1") else a.dispatch_default == 1)
     want = expected_cmdline(base, slot, a.version, a.event, entry, a.mode, a.streak, disp, a.force_normal_boot, s1)
@@ -252,13 +253,13 @@ def main():
     else:
         got = want
     if action:
-        ok(not re.search(r"^gk3boot \S+  \(S5|^disk: gpt |^decision: ", s, re.M),
-           "动作模式正常路径屏幕上一行不打（§4.3.1）")
+        ok(not re.search(r"^gk3boot \S+  \((S5: )?observe \+ action modes|^disk: gpt |^decision: ", s, re.M),
+           "动作模式正常路径屏幕上一行不打")
 
     if a.kind == "real":
         print("串口与 QEMU 异常记录（真 gaokun3 内核）：")
         ok(not re.search(r"FAIL-OPEN|StartImage returned", s), "StartImage 没有返回（没有 fail-open）")
-        ok(len(re.findall(r"^gk3boot \S+  \(S5: ", s, re.M)) == 1, "gk3boot 只跑了一次（机器没有复位回来）")
+        ok(len(re.findall(r"^gk3boot \S+  \((S5: )?observe \+ action modes", s, re.M)) == 1, "gk3boot 只跑了一次（机器没有复位回来）")
         it = open(a.int_log, "rb").read().decode("utf-8", "replace") if a.int_log else ""
         mm = re.search(r"ELR (0xffff[0-9a-f]+)", it)
         ok(mm is not None, "CPU 跑进了内核虚拟地址（%s）：zboot 解压、ExitBootServices、进内核都发生了"
@@ -277,10 +278,10 @@ def main():
             "固件（acpi=off）自己先装了一张 DTB 表，gk3boot 的把它换掉")
     print("串口输出（内核 EFI stub）：")
     if "quiet" in tokens(want):
-        # 规格 8.12：正常启动 Android 时 cmdline 带 quiet，EFI stub 的 efi_info 一行不打。initrd、DTB 的通路改由上面
+        # README §5.10：正常启动 Android 时 cmdline 带 quiet，EFI stub 的 efi_info 一行不打。initrd、DTB 的通路改由上面
         # ESP 日志的 handoff 行与下面 /init 打出的标记判；不带 quiet 的 recovery、执行端、第三方 Recovery 场景照样判 stub
         # 的这三行（同一个 gk3_linux_boot）
-        ok(not re.search(r"EFI stub: ", s), "cmdline 带 quiet：EFI stub 一行不打（规格 8.12）")
+        ok(not re.search(r"EFI stub: ", s), "cmdline 带 quiet：EFI stub 一行不打")
     else:
         has(s, r"EFI stub: Loaded initrd from LINUX_EFI_INITRD_MEDIA_GUID device path", "stub 从 LoadFile2 拿到 initrd")
         has(s, r"EFI stub: Using DTB from configuration table", "stub 用的是配置表里的 DTB")

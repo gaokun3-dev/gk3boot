@@ -3,7 +3,7 @@
  *
  * 父进程（探针）从内存缓冲区 LoadImage 这个 PE，在 StartImage 之前把 LoadedImage->LoadOptions
  * 指向一份 gk3_child_ctx —— 与 systemd-boot linux_exec（refs/systemd-v257 src/boot/linux.c:126-129）
- * 给内核传 cmdline 的位置相同，所以"子镜像能读到 LoadOptions"本身就是 E4 要的证据之一。
+ * 给内核传 cmdline 的位置相同，所以"子镜像能读到 LoadOptions"本身就是从内存交接内核可行的证据之一。
  * 子镜像只往 ctx->buf 写一行标记、回填几项自己看到的东西，然后返回 EFI_SUCCESS。
  */
 #ifndef GK3_CHILD_ABI_H

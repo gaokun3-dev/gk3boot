@@ -1,4 +1,4 @@
-/* gk3-fastbootd：getvar（fastboot-design §4.5 + boot-entry-design §4.4.2）。
+/* gk3-fastbootd：getvar（README §6.4）。
  *
  * 名字与取值格式对齐设备端上游 fastboot/device/variables.cpp / commands.cpp:113-200：
  *   未知变量 → FAIL "Unknown variable"；getvar all → 每个变量一条 INFO "<名>:<值>"（带参数的变量逐个参数
@@ -26,7 +26,7 @@ static int v_product(const char *a, char *o, size_t n) { (void)a; snprintf(o, n,
 static int v_serial(const char *a, char *o, size_t n) { (void)a; snprintf(o, n, "%s", G.serial); return 0; }
 static int v_secure(const char *a, char *o, size_t n) { (void)a; snprintf(o, n, "no"); return 0; }
 static int v_unlocked(const char *a, char *o, size_t n) { (void)a; snprintf(o, n, "yes"); return 0; }
-static int v_userspace(const char *a, char *o, size_t n) { (void)a; snprintf(o, n, "yes"); return 0; }   /* U4：用户已定 */
+static int v_userspace(const char *a, char *o, size_t n) { (void)a; snprintf(o, n, "yes"); return 0; }
 static int v_maxdl(const char *a, char *o, size_t n)
 {
     (void)a;
@@ -122,7 +122,7 @@ static int v_psize(const char *a, char *o, size_t n)
 }
 static int v_ptype(const char *a, char *o, size_t n)
 {
-    /* 一律 raw：擦在设备端做、建文件系统交给 Android 的 fs_mgr（fastboot-design §4.6.5） */
+    /* 一律 raw：擦在设备端做、建文件系统交给 Android 的 fs_mgr */
     if (part_arg(a, o, n) < 0)
         return -1;
     snprintf(o, n, "raw");

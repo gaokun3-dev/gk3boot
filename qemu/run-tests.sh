@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# gk3probe 的 QEMU 夹具测试（容器内；宿主上用 scripts/test-probe.sh 一键跑）。
+# gk3probe 的 QEMU 测试（容器内；宿主上用 scripts/test-probe.sh 一键跑）。
 #
 #   bash qemu/run-tests.sh [first second strictnx broken espfull]     默认五个场景全跑
 #
 # 环境：VERSION（探针里打印的版本串）、BOOTIMG（完整 boot.img，可无 → boot_a 用合成镜像）
 #
-# 场景（设计稿 §6 E3 的离线预演，E0）：
+# 场景（上机运行探针之前的离线预演）：
 #   first     与实机同构的盘 + LoaderEntryOneShot=gk3probe.conf → 探针跑完、ResetSystem(Cold)
 #             → 第二次启动自动进 default 的 *-android-a.conf；盘上只多 log-0.txt
 #   second    同一块盘、同一个变量库再来一次 → log-1.txt（不覆盖 log-0）、计数 +2-1 → +1-2

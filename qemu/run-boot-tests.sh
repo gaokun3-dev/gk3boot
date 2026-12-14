@@ -7,7 +7,7 @@
 #       qemu/fetch-test-kernel.sh 从 Debian 取一份进 build/cache/）、GK3_LEGACY_EFI（v0.3.0 发布版的 gk3boot.efi）、
 #       VISOR_EFI（Visor 的 visor_aa64.efi，可无；给了才跑 visor-*）
 #
-# 测试盘的 ESP 是 s1 布局（fixture.py mkdisk --layout s1，规格 12.1）：外层 systemd-boot（loader.conf timeout 0）→ 条目 →
+# 测试盘的 ESP 是 s1 布局（fixture.py mkdisk --layout s1）：外层 systemd-boot（loader.conf timeout 0）→ 条目 →
 # 第一级 \EFI\gk3boot\gk3boot.efi → 版本目录 \EFI\gk3boot\$BOOT_VERSION\ 里本次构建的第二级。GK3 记录里的版本块
 # cur_ver = $BOOT_VERSION（同安装器初始化的样子）、指针文件 current 也指向它，所以第一级按记录直接加载、不带 gk3.s1why。
 # 条目：场景给了第二级的选项时是测试条目 gk3-s1test.conf（排在最前，是默认项），否则是单一条目 gk3-android.conf。
@@ -30,8 +30,8 @@
 #   miscerr  QEMU blkdebug 让第二级读的 misc 前 64 KiB 里 LBA 154 读出 EIO（第一级只读 LBA 50–53 的记录，照常加载第二级）
 #            → fail-open，同上
 #
-# 动作模式（不带 gk3.observe）：同一块盘、同一个变量库连开几次，每次都比对 misc 前后（check_misc.py）。分派开关缺省开
-# （规格 8.1）：记录还没有迁移标记时第一次开机做 §4.10 的首跑迁移（BCB 为空也做），记录的 flags 多 bit0、留一份日志：
+# 动作模式（不带 gk3.observe）：同一块盘、同一个变量库连开几次，每次都比对 misc 前后（check_misc.py）。分派开关缺省开：
+# 记录还没有迁移标记时第一次开机做首跑迁移（BCB 为空也做），记录的 flags 多 bit0、留一份日志：
 #   action-normal    实机 misc（_a 已成功）、记录里有旧 HAL 留下的停用字段 → 正常启动 _a；BCB / BCAB / VAB 逐字节不变，
 #                    记录 streak=1、首跑迁移、停用字段清零、版本块只多 last_slot=a；第二次开机 ESP 零写入、屏幕上一行不打
 #   action-tries     _b 15/3 未成功、"Android"从不标成功：第 1–3 次各扣 1（3→2→1→0，CRC 对），第 4 次落到 _a
@@ -41,11 +41,11 @@
 #   vab-merging      VAB 合并中、active 槽 _b 不可启动 → 不回落到 _a（守卫）→ 执行端 why=merging，ESP 上没有 fastboot.img →
 #                    fail-open（在按键菜单之前，gk3.menupick=poweroff 用在 fail-open 菜单上）→ gk3boot 关机；misc 一个字节不变
 #   bcb-dispatch     gk3.dispatch=1 + 已迁移的 GK3 记录 + wipe BCB，ESP 上没有执行端 → 记日志、照常启动、BCB 原样（不消费）
-#   migrate          gk3.dispatch=1、没有迁移标记、存量 wipe BCB → 首跑迁移：只清不执行、置标记（§4.10）
+#   migrate          gk3.dispatch=1、没有迁移标记、存量 wipe BCB → 首跑迁移：只清不执行、置标记
 #   exec-missing     同 bcb-dispatch，BCB 换成 bootonce-bootloader
-#   hint-last-slot   BCAB 的 CRC 坏了、记录的 last_slot = b → 按提示槽 _b 启动、不写 BCAB（规格 P11）
+#   hint-last-slot   BCAB 的 CRC 坏了、记录的 last_slot = b → 按提示槽 _b 启动、不写 BCAB
 #
-# boot_x 损坏（规格 8.7）：只对内容错误换槽，读取错误不写 BCAB；两槽都能启动（misc 变体 both-ok）：
+# boot_x 损坏（README §5.3）：只对内容错误换槽，读取错误不写 BCAB；两槽都能启动（misc 变体 both-ok）：
 #   boot-corrupt-switch  boot_a 的 SHA1(id) 不对 → BCAB 里 _a 标不可启动（15/0）、事件 boot_corrupt → 启动 _b（event=fallback）
 #   boot-ioerr           blkdebug 让 boot_a 整份读出 EIO → 不标不可启动、不换槽 → fail-open；misc 逐字节不变
 #   boot-corrupt-trial   试启动版本遇到 boot_a 内容损坏 → 不写 BCAB，标试启动失败（aux 7），预置 OneShot 后冷复位 →
@@ -57,11 +57,11 @@
 #   rab-normal       动作模式、BCB空 → 正常启动，cmdline最后多一项androidboot.force_normal_boot=1；首跑迁移那一次留一份日志
 #   rab-recovery     gk3.dispatch=1、已迁移记录、wipe BCB：#1–#3不加force_normal_boot启动boot_a（= recovery），BCB原样、
 #                    不扣tries、不计boot_streak、分派计数1→3，交给recovery之前预置LoaderEntryOneShot = LoaderEntrySelected
-#                    （规格P6）；#4同一份BCB第4次 → why=recovery_loop，ESP上没有执行端 →
+#                    （README §5.7）；#4同一份BCB第4次 → why=recovery_loop，ESP上没有执行端 →
 #                    入口自己清BCB、记recovery_loop事件、计数清零，照常启动Android（带force_normal_boot）；
 #                    #5再写同一份BCB ⇒ 从1数起，又交给recovery；#6冒充recovery做完清掉BCB → 正常启动
 #
-# S7c 执行端端到端（要 FBI_IMG / FBI_MODULES，见下面 need_exec；scripts/test-executor.sh 一键）：
+# 执行端端到端（要 FBI_IMG / FBI_MODULES，见下面 need_exec；scripts/test-executor.sh 一键）：
 #   exec-bootloader  BCB=bootonce-bootloader → 入口清 BCB、预置 OneShot、用 boot_a 的内核 + 版本目录里的 fastboot.img 起执行端 → /init 起 gadget
 #                    （dummy_udc）+ 真 gk3-fastbootd（TCP）→ 宿主 fastboot getvar all、reboot bootloader（守护进程写 BCB、
 #                    退出码 0）→ 冷重启又进执行端 → getvar all、reboot → Android
@@ -71,14 +71,14 @@
 #                    reboot bootloader 原地重起（11）；之后 reboot → gk3-android.conf → 第一级 → 第二级 → Android
 #   exec-other-systems  测试条目（gk3.action=menu，经 OneShot）→ 执行端挂上 efivarfs、主菜单列出 Other systems（外层有
 #                    CONFIG_TIMEOUT_ONE_SHOT）→ 测试钩子按 up up ok 选它 → gk3-fastbootd --loader-menu 写
-#                    LoaderConfigTimeoutOneShot=menu-force → 重启 → systemd-boot 停在菜单上、不倒计时（规格 8.11）
+#                    LoaderConfigTimeoutOneShot=menu-force → 重启 → systemd-boot 停在菜单上、不倒计时
 #
-# 启动菜单（efi/boot/menu.c，规格 8.3–8.6；QEMU 里没有 PMIC 按不了键，用 gk3.menupick 当作选了某一项，它只用在本次运行
+# 启动菜单（efi/boot/menu.c，README §5.5、§5.6；QEMU 里没有 PMIC 按不了键，用 gk3.menupick 当作选了某一项，它只用在本次运行
 # 第一次要显示的菜单上）：
 #   menu-poweroff    选关机 → 什么都不启动、QEMU 自己关掉
 #   menu-other       选其他系统 → LoaderConfigTimeoutOneShot=menu-force → 冷复位 → systemd-boot 停在菜单上、不倒计时
 #   menu-recovery    boot_a 是 recovery-as-boot 结构，选恢复模式 → 不加 force_normal_boot 启动 boot_a；misc 不变；
-#                    交接之前 LoaderEntryOneShot = LoaderEntrySelected（gk3-s1test.conf，规格 P6）
+#                    交接之前 LoaderEntryOneShot = LoaderEntrySelected（gk3-s1test.conf，README §5.7）
 #   menu-fastboot    版本目录里的 fastboot.img 换成测试 initramfs，选刷机模式 → 执行端（boot_a 的内核 + 它，执行端的 cmdline）；
 #                    预置 OneShot 同上；misc 不变
 #   menu-fastboot-bad 版本目录里的 fastboot.img 不是 gzip，选刷机模式 → 准备执行端失败 → fail-open（不改启动 Android）→
@@ -88,10 +88,10 @@
 #   failopen-menu    两个 boot_x 都损坏（内容错误）、没有执行端 → fail-open 菜单（menupick=poweroff）→ 关机，不复位、
 #                    不写 OneShot、misc 不变
 #   failopen-trial   试启动版本遇到 VAB 合并中、_b 不可启动且没有执行端 → fail-open，记录标试启动失败（aux 4）；
-#                    menupick=android → 预置 OneShot（规格 P6）→ 冷复位 → 第一级加载当前版本（它同样 fail-open 时停下）
+#                    menupick=android → 预置 OneShot（README §5.7）→ 冷复位 → 第一级加载当前版本（它同样 fail-open 时停下）
 #   failopen-keys    fail-open 菜单画出来（不给 menupick），串口敲"上、回车"选关机 → 由 gk3boot 关机；菜单画出之后的日志
 #                    只进 ESP 日志，不经 ConOut 叠在菜单上（屏幕上 menu: items 之后没有 menu.c 的行）
-#   failopen-handoff BCB=bootonce-bootloader → 预置 OneShot（规格 P6）→ 交给执行端失败（boot_x 的内核以 MZ 开头但不是 PE，
+#   failopen-handoff BCB=bootonce-bootloader → 预置 OneShot（README §5.7）→ 交给执行端失败（boot_x 的内核以 MZ 开头但不是 PE，
 #                    LoadImage 报 UNSUPPORTED）→ fail-open → 串口按键选关机 → 关机之前撤销这次预置的 OneShot：
 #                    关机之后 LoaderEntryOneShot 不在，下一次开机外层照常启动默认项
 #   failopen-idle    （不在缺省列表）fail-open 不给 menupick → 300 秒没有输入 → 由 gk3boot 关机；菜单之后的日志同上
@@ -100,12 +100,12 @@
 # qemu/fake-s2.c（print / return / reset：先在串口上打出自己所在的目录与收到的 LoadOptions）。用真第二级的场景大多让它跑观察模式
 # （测试条目带 gk3.observe=1）：它不写 misc，misc 的变化就只来自第一级，而它的 ESP 日志里有第一级交来的 load_options，cmdline 里
 # 有 androidboot.gk3boot.s1 / dir / trial / s1why（check_boot.py 从期望的 load_options 推出）。版本目录名与本次构建的版本串不同时，
-# 第二级记一条 note（规格 5.5 的 gk3.ver），观察模式的日志里照样有，不算错误。
+# 第二级就 gk3.ver 记一条 note，观察模式的日志里照样有，不算错误。
 #   s1-cur              记录有当前版本 → 加载它（指针文件指着别的版本也不用）→ 动作模式启动 Android；版本块不变
 #   s1-options          测试条目带 gk3.slot=b 与伪造的 gk3.trial=1 → 原样转交 gk3.slot=b，伪造的键被去掉
 #   s1-trial-ok         登记文件 → 采纳、left 3→2、记录写回 → 试启动版本（gk3.trial=1）；观察模式不写 OneShot
 #   s1-trial-action     同上但是动作模式：试启动版本选项解析完就预置 LoaderEntryOneShot = LoaderEntrySelected，只写一次
-#                       （规格 9.2：试启动版本自己卡死、复位或 Android 中途崩溃都回到这里；开机完成时由 HAL 删除）
+#                       （README §5.7：试启动版本自己卡死、复位或 Android 中途崩溃都回到这里；开机完成时由 HAL 删除）
 #   s1-trial-repeat     同一 id 已采纳 → 不重新采纳，只扣次数 2→1
 #   s1-trial-same       登记版本 = 当前版本 → 只记 id、不试启动
 #   s1-trial-return     试启动版本立即返回 → 同一次开机标失败（事件 15 aux 3）、改加载当前版本（gk3.s1why=trial_returned）
@@ -126,7 +126,7 @@
 #                           0.3.0）加载真实的 0.3.0（它的日志是 mode: action dispatch=on，来自保留的 options）；失败的版本
 #                           一直留在记录里；第 4 次之后删掉登记文件（冒充新 HAL 的收尾）
 #   legacy-trial-reset-scan 同上但没有指针文件：第 4–6 次目录扫描跳过失败的版本、加载 0.3.0
-# visor-*（给了 VISOR_EFI 才跑）：外层换成 Visor（fixture.py mkdisk --visor，boot.conf 按规格 3.1），第一级、第二级照旧。
+# visor-*（给了 VISOR_EFI 才跑）：外层换成 Visor（fixture.py mkdisk --visor，boot.conf 按安装器写入的内容），第一级、第二级照旧。
 # Visor 的图形菜单不往串口打字，菜单出没出来看它写在 ESP 上的 \EFI\visor\boot.log（qemu/check_visor.py）：
 #   visor-boot        boot.conf (b)（只有 Android，autoboot=1）→ gk3-android → 第一级 → 第二级 → Android，不出菜单；
 #                     #2 版本目录里换成打印 LoaderEntrySelected 的假程序：Visor 给的条目 ID 是 gk3-android
@@ -274,7 +274,7 @@ run_one() {
 
 # 动作模式的一次启动：act_run 场景 目录 序号 [OneShot]。用全局数组 Q（qemu_run 额外参数）、C（check_boot 参数）、
 # M（check_misc 参数）。盘和变量库接着上一次用（这才是"每次开机"）。OneShot：跑完之后 LoaderEntryOneShot 的期望值，
-# 缺省不存在（交给 recovery / 执行端 / 第三方 Recovery 时第二级把它写成 LoaderEntrySelected，规格 P6）。
+# 缺省不存在（交给 recovery / 执行端 / 第三方 Recovery 时第二级把它写成 LoaderEntrySelected，README §5.7）。
 act_run() {
     local name=$1 d=$2 k=$3 os=${4:-(absent)} rc=0 r out nl
     say "$name #$k"
@@ -326,7 +326,7 @@ s1fresh() {
         $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur "$V" >/dev/null
 }
 
-# ---------------------------------------------------------------- S7c：执行端端到端（exec-*）
+# ---------------------------------------------------------------- 执行端端到端（exec-*）
 # 要 FBI_IMG（build/fastboot/fastboot.img，带真 gk3-fastbootd）与 FBI_MODULES（与测试内核同版本的模块，
 # initramfs/test/run-tests.sh --prep 取的 build/cache-fbi/modules）；测试内核也必须是 build/cache-fbi/vmlinuz
 # （scripts/test-boot.sh 在两样都在时自动这么配）。ESP 上的 fastboot.img = 原样 + 测试 overlay（模块、test-hook）。
@@ -456,7 +456,7 @@ ct_check() {
         grep -q '^load_options: \".*gk3.ver=0.4.1 gk3.trial=1\"\$' '$d/log-1a.txt' &&
         grep -q '^note: boot_a content error (boot_a: SHA1(id) MISMATCH: .*) seen by the trial version 0.4.1: BCAB NOT written; marking the trial failed (aux 7) and restarting' '$d/log-1a.txt' &&
         grep -q '^gk3boot.result=trial-failed ' '$d/log-1a.txt' && ! grep -q '^misc: wrote' '$d/log-1a.txt'" || r=1
-    t "  一开始就预置 LoaderEntryOneShot = LoaderEntrySelected = $id（试启动，规格 9.2）；复位之前值还在，不再写（规格 8.7、P6）" \
+    t "  一开始就预置 LoaderEntryOneShot = LoaderEntrySelected = $id（试启动）；复位之前值还在，不再写" \
         python3 - "$d/log-1a.txt" "$id" <<'EOF'
 import sys
 L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
@@ -484,7 +484,7 @@ EOF
     return $r
 }
 
-# fail-open 菜单画出之后（评审 B1）：屏幕（串口）上 "menu: items" 那一行之后不再有 menu.c 的行，ESP 日志里照样有。
+# fail-open 菜单画出之后：屏幕（串口）上 "menu: items" 那一行之后不再有 menu.c 的行，ESP 日志里照样有。
 # menu_quiet 串口文字 ESP日志 ESP日志里菜单之后必须有的行（正则）…
 menu_quiet() {
     python3 - "$@" <<'EOF'
@@ -516,7 +516,7 @@ visor_ok() {
     return 1
 }
 # vfresh 目录 a|b [mkdisk 参数…]：同 s1fresh（版本目录 $V 是本次构建的第二级，current 与记录的 cur_ver 都是 $V），
-# 外层换成 Visor，boot.conf 取规格 3.1 的 (a) 或 (b)；gk3-android.conf 不带 options（要带用 --android-options）
+# 外层换成 Visor，boot.conf 取安装器写入的 (a) 或 (b)（fixture.py 的 VISOR_CONF）；gk3-android.conf 不带 options（要带用 --android-options）
 vfresh() {
     local d=$1 c=$2
     shift 2
@@ -537,7 +537,7 @@ for s in "${SCEN[@]}"; do
             --kind real --bootimg "$BOOTIMG" --slot a --event forced \
             --decision "boot slot=_a active=_a fallback=0" --proc-vector "$PROC_VEC" --int-log "$d/int.log" ;;
     linux-a)
-        say "linux-a：通用 arm64 内核经 H2 起到 initramfs（DTB 表 / LoadFile2 / LoadOptions）"
+        say "linux-a：通用 arm64 内核经 gk3boot 交接起到 initramfs（DTB 表 / LoadFile2 / LoadOptions）"
         s1fresh "$d" "$OBS" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" && \
         run_one linux-a "$d" --machine-opts acpi=off -- \
             --kind linux --bootimg "$P/linux-a.img" --slot a --event none \
@@ -617,7 +617,7 @@ for s in "${SCEN[@]}"; do
                         --log-has '^oneshot: LoaderEntryOneShot=gk3-s1test\.conf \(LoaderEntrySelected\) written before the rest of this boot \(the slot is still being verified\) \(read back OK\)$')
                 else C+=(--no-log); fi
                 M=(--bcab "a=14/1/ok b=15/$((3 - k))" --rec-streak $k --rec-flags 1 --rec-events 1 --s2 last=2)
-                # 扣了 tries（_b 还在验证）：写完 BCAB 就预置 OneShot = LoaderEntrySelected（规格 9.2），中途崩溃
+                # 扣了 tries（_b 还在验证）：写完 BCAB 就预置 OneShot = LoaderEntrySelected（README §5.7），中途崩溃
                 # 或重启都回到这里；下一次开机 systemd-boot 读到就删
                 act_run "$s" "$d" $k gk3-s1test.conf || r=1
             done
@@ -641,7 +641,7 @@ for s in "${SCEN[@]}"; do
             Q=(--machine-opts acpi=off)
             C=(--kind linux --bootimg "$P/linux-a.img" --slot a --event none --streak 1
                --log-has '^bcb: kind=wipe command="boot-recovery" args=3$'
-               --log-has '^note: bcb: kind=wipe command="boot-recovery" present; dispatch is off \(E-K7\): NOT consumed, NOT cleared, booting Android'
+               --log-has '^note: bcb: kind=wipe command="boot-recovery" present; dispatch is off: NOT consumed, NOT cleared, booting Android'
                --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK")
             M=(--rec-streak 1 --rec-flags 0 --rec-events 1 --rec-event bcb_ignored:-:3 --rec-bcb-seen)
             act_run "$s" "$d" 1 || r=1
@@ -674,7 +674,7 @@ for s in "${SCEN[@]}"; do
                --s2 last=1)
             act_run "$s" "$d" 1; } ;;
     exec-bootloader)
-        say "exec-bootloader（S7c 端到端）：BCB=bootonce-bootloader → gk3boot 清 BCB、经 H2 引导同一个 boot_a 的内核 + fastboot.img"
+        say "exec-bootloader（执行端端到端）：BCB=bootonce-bootloader → gk3boot 清 BCB、引导同一个 boot_a 的内核 + fastboot.img"
         say "  → /init 起 gadget（dummy_udc）+ 真 gk3-fastbootd（TCP）→ 宿主 fastboot getvar all / reboot bootloader → 再进一次 → reboot → Android"
         need_exec && s1fresh "$d" "gk3.dispatch=1 gk3.fbtcp=1" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --misc "$P/misc-bcb-bootloader-migrated.bin" --fastboot-img "$P/exec.initrd" && {
@@ -690,7 +690,7 @@ esac'
             t "执行端的 cmdline（gk3_cmdline_fastboot：androidboot.* 去掉、gk3.* 追加，带 gk3.esp / gk3.dispatch / gk3.fbtcp）" \
                 grep -qE "^executor: kernel boot_a, cmdline\([0-9]+\): console=ttyAMA0 gk3fixture=linux-a panic=10 gk3\.mode=fastboot gk3\.why=bootloader gk3\.slot=a gk3\.bootver=$BOOT_VERSION_RE gk3\.disk=$MISC_UUID gk3\.esp=$ESP_UUID gk3\.dispatch=1 gk3\.fbtcp=1 gk3\.serialno=GK3FIXTURE01\$" "$d/gk3boot.txt" || r=1
             t "  第一次进之前 BCB 先清掉（写后读回）" grep -q 'executor: BCB "bootonce-bootloader" (bootloader) cleared before entering (read back OK)' "$d/gk3boot.txt" || r=1
-            t "  两次进之前都预置 LoaderEntryOneShot = LoaderEntrySelected（规格 P6）" \
+            t "  两次进之前都预置 LoaderEntryOneShot = LoaderEntrySelected" \
                 test "$(grep -c '^oneshot: LoaderEntryOneShot=gk3-s1test\.conf (LoaderEntrySelected) written before the executor (read back OK)$' "$d/gk3boot.txt")" = 2 || r=1
             t "/init 起来了：gadget 0x18d1:0x4ee0 绑上 dummy_udc.0" grep -q 'gadget: bound to UDC dummy_udc.0' "$d/serial.txt" || r=1
             t "守护进程收到的环境 / cmdline：why=bootloader dispatch=1 tcp=1（nosetup）" \
@@ -717,7 +717,7 @@ esac'
                 --rec-ok-streak 1 --rec-flags 1 --rec-events 0 --rec-dispatch 0:0 --s2 last=1 || r=1
             [ $r = 0 ]; } ;;
     exec-wipe)
-        say "exec-wipe（S7c 端到端）：BCB=boot-recovery --wipe_data（已迁移）→ 执行端免确认擦 userdata / metadata → 回 Android"
+        say "exec-wipe（执行端端到端）：BCB=boot-recovery --wipe_data（已迁移）→ 执行端免确认擦 userdata / metadata → 回 Android"
         need_exec && s1fresh "$d" "gk3.dispatch=1" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --misc "$P/misc-bcb-wipe-migrated.bin" --fastboot-img "$P/exec.initrd" && {
             r=0
@@ -747,7 +747,7 @@ EOF
                 --rec-flags 1 --rec-events 0 --rec-dispatch 0:0 --s2 last=1 || r=1
             [ $r = 0 ]; } ;;
     exec-bootloop)
-        say "exec-bootloop（S7c 端到端）：已确认的 _a 连续 5 次没开机完成 → 执行端菜单 why=bootloop → fastboot reboot → Android"
+        say "exec-bootloop（执行端端到端）：已确认的 _a 连续 5 次没开机完成 → 执行端菜单 why=bootloop → fastboot reboot → Android"
         need_exec && s1fresh "$d" "gk3.dispatch=1 gk3.fbtcp=1" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --misc "$P/misc-bootloop.bin" --fastboot-img "$P/exec.initrd" && {
             r=0
@@ -763,7 +763,7 @@ EOF
                 --rec-flags 1 --rec-events 1 --rec-event bootloop:a:5 || r=1
             [ $r = 0 ]; } ;;
     exec-tools)
-        say "exec-tools（S7c 端到端）：测试条目（gk3.action=fastboot gk3.dispatch=0，经 OneShot）→ 执行端 → reboot → gk3-android.conf"
+        say "exec-tools（执行端端到端）：测试条目（gk3.action=fastboot gk3.dispatch=0，经 OneShot）→ 执行端 → reboot → gk3-android.conf"
         need_exec && s1fresh "$d" "gk3.action=fastboot gk3.dispatch=0 gk3.fbtcp=1" --s1-oneshot \
             --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --fastboot-img "$P/exec.initrd" && {
             r=0
@@ -788,7 +788,7 @@ EOF
                 --rec-events 1 --rec-event migrated:-:1 --s2 last=1 || r=1
             [ $r = 0 ]; } ;;
     exec-other-systems)
-        say "exec-other-systems（规格 8.11）：执行端主菜单 Other systems → LoaderConfigTimeoutOneShot=menu-force → 重启 → systemd-boot 停在菜单上"
+        say "exec-other-systems（执行端端到端）：执行端主菜单 Other systems → LoaderConfigTimeoutOneShot=menu-force → 重启 → systemd-boot 停在菜单上"
         need_exec && s1fresh "$d" "gk3.action=menu gk3.dispatch=0" --s1-oneshot \
             --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --fastboot-img "$P/exec-keys.initrd" && {
             r=0
@@ -832,7 +832,7 @@ EOF
             python3 qemu/check_misc.py "$d/misc-before.bin" "$d/misc-after.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     exec-missing)
-        say "exec-missing（S7c）：BCB=bootonce-bootloader（已迁移）但 ESP 上没有 fastboot.img → 照常启动 Android，BCB 不消费"
+        say "exec-missing：BCB=bootonce-bootloader（已迁移）但 ESP 上没有 fastboot.img → 照常启动 Android，BCB 不消费"
         s1fresh "$d" "gk3.dispatch=1" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --misc "$P/misc-bcb-bootloader-migrated.bin" && {
             Q=(--machine-opts acpi=off)
@@ -843,7 +843,7 @@ EOF
                --s2 last=1)
             act_run "$s" "$d" 1; } ;;
     hint-last-slot)
-        say "hint-last-slot：BCAB 的 CRC 坏了、记录的 last_slot = b → 按提示槽 _b 启动、不写 BCAB（规格 P11）"
+        say "hint-last-slot：BCAB 的 CRC 坏了、记录的 last_slot = b → 按提示槽 _b 启动、不写 BCAB"
         s1fresh "$d" "" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-bcab-bad.bin" && \
             $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-last b >/dev/null && {
             Q=(--machine-opts acpi=off)
@@ -922,11 +922,11 @@ EOF
                    --log-has '^ramdisk: boot_a gzip: first_stage_ramdisk/ yes, system/bin/recovery yes \[[0-9.]+ ms\]$'
                    --log-has "^note: recovery: BCB \"boot-recovery\" \(wipe\) -> boot_a's recovery, entry $k of 3; BCB left for the recovery; "
                    --log-has '^oneshot: LoaderEntryOneShot=gk3-s1test\.conf \(LoaderEntrySelected\) written before the recovery \(read back OK\)$'
-                   --log-has '^gk3boot: booting boot_a \(recovery\) via H2 '
+                   --log-has '^gk3boot: booting boot_a \(recovery\) via LoadImage '
                    --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK_RAB")
                 # BCB、BCAB原样（check_misc的缺省），boot_streak不加，只有分派计数（why 3 = wipe）
                 M=(--rec-streak 0 --rec-flags 1 --rec-events 0 --rec-dispatch 3:$k)
-                # 交给recovery之前预置OneShot = LoaderEntrySelected（规格P6）；下一次开机systemd-boot读到就删
+                # 交给recovery之前预置OneShot = LoaderEntrySelected（README §5.7）；下一次开机systemd-boot读到就删
                 act_run "$s" "$d" $k gk3-s1test.conf || r=1
             done
             C=(--kind linux --bootimg "$P/linux-a-rab.img" --slot a --event recovery_loop --streak 1 --force-normal-boot
@@ -952,12 +952,12 @@ EOF
             act_run "$s" "$d" 6 || r=1
             [ $r = 0 ]; } ;;
     migrate)
-        say "migrate（S7c，§4.10）：分派开、记录没有迁移标记、BCB 里有一份存量 wipe → 只清不执行、置标记、照常启动"
+        say "migrate（首跑迁移）：分派开、记录没有迁移标记、BCB 里有一份存量 wipe → 只清不执行、置标记、照常启动"
         s1fresh "$d" "gk3.dispatch=1" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-bcb-wipe.bin" && {
             Q=(--machine-opts acpi=off)
             C=(--kind linux --bootimg "$P/linux-a.img" --slot a --event bcb_dropped --streak 1
                --log-has '^dispatch: action=migrate why=wipe count=0$'
-               --log-has '^note: migration \(§4.10\): first run with dispatch on; existing BCB "boot-recovery" \(wipe\) cleared, NOT executed; marker set \(dispatch_ver 1\)$'
+               --log-has '^note: migration: first run with dispatch on; existing BCB "boot-recovery" \(wipe\) cleared, NOT executed; marker set \(dispatch_ver 1\)$'
                --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK")
             M=(--bcb-cleared --rec-streak 1 --rec-flags 1 --rec-events 2 --rec-event bcb_dropped:-:3 --rec-dispatch 0:0
                --s2 last=1)
@@ -1020,11 +1020,11 @@ EOF
                 grep -q '^menu: gk3\.menupick=fastboot\$' '$d/log-1.txt'" || r=1
             t "ESP 日志：进执行端 why=fastboot，不扣 tries、不计 boot_streak" \
                 grep -q '^note: executor: why=fastboot slot=_a (kernel boot_a); tries NOT decremented, boot_streak NOT counted$' "$d/log-1.txt" || r=1
-            t "ESP 日志：交接之前 LoaderEntryOneShot = LoaderEntrySelected（规格 P6），之后才交接" python3 - "$d/log-1.txt" <<'EOF'
+            t "ESP 日志：交接之前 LoaderEntryOneShot = LoaderEntrySelected，之后才交接" python3 - "$d/log-1.txt" <<'EOF'
 import sys
 L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
 a = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf (LoaderEntrySelected) written before the executor (read back OK)")
-b = next(i for i, x in enumerate(L) if x.startswith("gk3boot: booting the executor (why=fastboot) with boot_a's kernel via H2 "))
+b = next(i for i, x in enumerate(L) if x.startswith("gk3boot: booting the executor (why=fastboot) with boot_a's kernel via LoadImage "))
 assert a < b, (a, b)
 EOF
             [ $? = 0 ] || r=1
@@ -1128,8 +1128,8 @@ EOF2
                 grep -q '^gk3boot.result=fail-open stage=decision dir=0.4.1 trial=1 ' "$d/serial-1.txt" || r=1
             t "  标试启动失败（aux 4）并写回" \
                 grep -q '^fail-open: trial version 0.4.1 marked failed (event s2_trial_failed, aux 4)' "$d/serial-1.txt" || r=1
-            # 试启动版本（动作模式）选项解析完就预置了 OneShot（规格 9.2）：重试之前值还在，不再写
-            t "  fail-open 菜单：menupick=android → OneShot 已是 LoaderEntrySelected，不再写（规格 P6、9.2）→ 冷复位" \
+            # 试启动版本（动作模式）选项解析完就预置了 OneShot（README §5.7）：重试之前值还在，不再写
+            t "  fail-open 菜单：menupick=android → OneShot 已是 LoaderEntrySelected，不再写 → 冷复位" \
                 python3 - "$d/serial-1.txt" <<'EOF'
 import sys
 L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
@@ -1141,7 +1141,7 @@ assert a < b < c, (a, b, c)
 EOF
             [ $? = 0 ] || r=1
             $FX esp-get "$d/disk.img" "$d/manifest.json" "$(sort -V "$d/newlogs-1.txt" | head -1)" "$d/log-1a.txt" || r=1
-            t "  ESP 日志（第 1 次）：试启动版本选项解析完就预置了 OneShot（规格 9.2）" \
+            t "  ESP 日志（第 1 次）：试启动版本选项解析完就预置了 OneShot" \
                 grep -q '^oneshot: LoaderEntryOneShot=gk3-s1test\.conf (LoaderEntrySelected) written before the rest of this boot (trial version) (read back OK)$' "$d/log-1a.txt" || r=1
             t "第 2 次：第一级加载当前版本（gk3.trial=0）" sh -c "
                 grep -q '^gk3boot.result=fail-open stage=decision dir=$V trial=0 ' '$d/serial-1.txt' &&
@@ -1153,7 +1153,7 @@ EOF
                 --rec-event s2_trial_failed:b:4 --s2 state=failed --s2 trial=0.4.1 --s2 left=0 --s2 cur="$V" || r=1
             [ $r = 0 ]; } ;;
     failopen-idle)
-        say "failopen-idle：fail-open 不给 menupick → 300 秒没有输入 → 由 gk3boot 关机（规格 8.4 第 7 步）"
+        say "failopen-idle：fail-open 不给 menupick → 300 秒没有输入 → 由 gk3boot 关机"
         s1fresh "$d" "$OBS" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --corrupt-a && {
             r=0
             Q=()
@@ -1188,7 +1188,7 @@ EOF
             [ $r = 0 ]; } ;;
     failopen-handoff)
         say "failopen-handoff：BCB=bootonce-bootloader → 预置 OneShot → 交给执行端失败（内核以 MZ 开头但不是 PE）→ fail-open"
-        say "  → 串口按键选关机 → 关机之前撤销这次预置的 OneShot（规格 P6、8.6）"
+        say "  → 串口按键选关机 → 关机之前撤销这次预置的 OneShot"
         { printf 'MZ'; head -c 65536 /dev/zero; } > "$P/notpe.bin"
         $FX mkbootimg --kernel "$P/notpe.bin" --ramdisk "$P/initramfs.cpio.gz" --dtb "$P/dtb-a.dtb" --cmdline "$CL_A" \
             --name notpe --out "$P/notpe.img" >/dev/null && \
@@ -1213,7 +1213,7 @@ assert a < b < c < e < f, (a, b, c, e, f)
 EOF
             [ $? = 0 ] || r=1
             t "QEMU 是 gk3boot 关的机（不是超时）" grep -q '^# qemu exit=0 ' "$d/serial-1.txt" || r=1
-            t "动作模式：fail-open 菜单选定之后不再往屏幕上打字（规格 8.12；ESP 日志里照样有）" \
+            t "动作模式：fail-open 菜单选定之后不再往屏幕上打字（ESP 日志里照样有）" \
                 sh -c "! grep -q '^fail-open: picked\|^gk3boot.result=poweroff' '$d/serial-1.txt'" || r=1
             t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
             vis "$d" LoaderEntryOneShot "(absent)" || r=1
@@ -1223,7 +1223,7 @@ EOF
             [ $r = 0 ]; } ;;
     s1-cur)
         say "s1-cur：记录有当前版本 → 第一级加载它（指针文件指着 0.3.9 也不用）→ 动作模式启动 Android；版本块不变"
-        # last_slot 事先就是 a：第二级照样写它，版本块应逐字节不变（规格 12.1）
+        # last_slot 事先就是 a：第二级照样写它，版本块应逐字节不变
         fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --s2-dir "$V=real" --s2-dir 0.3.9=print --current 0.3.9 && \
             $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur "$V" --s2-last a >/dev/null && {
@@ -1267,12 +1267,12 @@ EOF
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-events 0 \
                 --s2 state=pending --s2 left=2 --s2 slot=a --s2 req=1111111111111111 --s2 trial=0.4.1 \
                 --s2 cur=0.4.0 || r=1
-            # 观察模式不预置 OneShot（规格 9.2 只对动作模式）
+            # 观察模式不预置 OneShot（还在验证的开机只在动作模式下预置）
             t "观察模式：ESP 日志里没有 oneshot: 行" sh -c "! grep -q '^oneshot: ' '$d/log-1.txt'" || r=1
             vis "$d" LoaderEntryOneShot "(absent)" || r=1
             [ $r = 0 ]; } ;;
     s1-trial-action)
-        say "s1-trial-action：同 s1-trial-ok 但是动作模式 → 试启动版本 0.4.1 选项解析完就预置 OneShot（规格 9.2）"
+        say "s1-trial-action：同 s1-trial-ok 但是动作模式 → 试启动版本 0.4.1 选项解析完就预置 OneShot"
         fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --s2-dir 0.4.0=print --s2-dir 0.4.1=real --current 0.4.0 --trial 0.4.1,a,3,1111111111111111 && \
             $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-cur 0.4.0 >/dev/null && {
@@ -1395,7 +1395,7 @@ EOF
         else
             say "s1-failed-adopt（s1-nowrite-failed 的对照，记录写得进去）：采纳 0.4.2、覆盖失败的 0.4.1 → 试启动 0.4.2"
         fi
-        # 0.4.1 是立即冷复位的假第二级：经扫描加载了它，每次开机都会重复（评审 A2）
+        # 0.4.1 是立即冷复位的假第二级：经扫描加载了它，每次开机都会重复
         fresh "$d" --layout s1 --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
             --s2-dir 0.3.9=print --s2-dir 0.4.1=reset --s2-dir 0.4.2=print --trial 0.4.2,a,3,8888888888888888 && \
             $FX misc-set "$d/disk.img" "$d/manifest.json" --s2-trial 0.4.1 --s2-state failed --s2-left 0 \
@@ -1536,7 +1536,7 @@ EOF
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --rec-streak 1 --rec-flags 1 \
                 --rec-events 1 --rec-event migrated:-:1 --s2 state=pending --s2 left=2 --s2 slot=a \
                 --s2 trial=0.4.1 --s2 cur= --s2 req=00000000000000a1 --s2 last=1 || r=1
-            # 试启动（规格 9.2）：外层这次给的条目 ID 是改写过的旧条目
+            # 试启动：外层这次给的条目 ID 是改写过的旧条目
             vis "$d" LoaderEntryOneShot gk3boot-android-a.conf || r=1
             [ $r = 0 ]; } ;;
     legacy-trial-reset|legacy-trial-reset-scan)
@@ -1562,7 +1562,7 @@ EOF
                 --rec-events 2 --rec-event migrated:-:1 --s2 state=failed --s2 left=0 --s2 trial=0.4.1 --s2 cur= \
                 --s2 req=00000000000000a1 || r=1
             # 冒充新 HAL 的收尾（via_s1 为假，不提交）：删登记文件，开机完成清 boot_streak。新 HAL 还会删掉失败的 0.4.1
-            # 目录（规格 6.3 第 4 步 b），这里保留它，以核对第一级的扫描会跳过它
+            # 目录，这里保留它，以核对第一级的扫描会跳过它
             $FX esp-rm "$d/disk.img" "$d/manifest.json" EFI/gk3boot/trial >/dev/null || r=1
             for k in 2 3; do
                 $FX misc-set "$d/disk.img" "$d/manifest.json" --streak 0 >/dev/null || r=1

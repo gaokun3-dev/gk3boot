@@ -77,7 +77,7 @@ void test_bootimg(void)
     CHECK_EQ(gk3_bootimg_parse(h, len, PART_SIZE, &b), GK3_OK);
     CHECK_EQ(b.version, 2);
     CHECK_EQ(b.page_size, 2048);
-    CHECK_EQ(b.kernel_size, 15589888);          /* 设计稿 §2.2 */
+    CHECK_EQ(b.kernel_size, 15589888);
     CHECK_EQ(b.ramdisk_size, 13080354);
     CHECK_EQ(b.dtb_size, 173345);
     CHECK_EQ(b.second_size, 0);

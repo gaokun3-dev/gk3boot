@@ -33,7 +33,7 @@ static gk3_err parse(const unsigned char *disk, unsigned bs, gk3_gpt *g)
                              (size_t)g->num_entries * g->entry_size, g);
 }
 
-/* 按安装器的命名（安装器写的 PARTLABEL；hw-inventory §8quinquies）生成一张盘头 */
+/* 按安装器的命名（安装器写的 PARTLABEL）生成一张盘头 */
 static unsigned char *build(unsigned bs, uint64_t nblocks, size_t *len)
 {
     static const struct { const char *name; uint64_t first_mib, size_mib; } parts[] = {

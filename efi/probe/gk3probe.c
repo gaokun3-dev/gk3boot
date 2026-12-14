@@ -10,8 +10,8 @@
  *   - 只读：不写 misc / 任何块设备 / 除自己日志以外的任何文件，不改 EFI 变量；
  *     块设备包装连 write 回调都不给（gk3_blk_from_bio）。
  *   - 任何一步出错：记一行 "!! …"、计数，然后继续下一步；绝不 return 错误码给固件
- *     （华为 BootFail 计数，设计稿 §2.1、E-K1），也不 return SUCCESS（会停在不倒计时的菜单上）。
- *   - SetWatchdogTimer(60 s) 兜底：哪一步真的挂死，60 秒后固件复位（E6 之前还不知道本机看门狗是否真会复位）。
+ *     （华为 BootFail 计数），也不 return SUCCESS（会停在不倒计时的菜单上）。
+ *   - SetWatchdogTimer(60 s) 兜底：哪一步真的挂死，60 秒后固件复位（写探针时还不知道本机看门狗是否真会复位）。
  *   - 风险最大的一步（缓冲区 LoadImage + StartImage）放在最后，之前每一节结束都把日志 Flush 到盘上，
  *     这样即使它把机器带走，前面的结果也已经在 ESP 上了。
  *
@@ -101,7 +101,7 @@ static void step_header(void)
 {
     static char opts[1024];
     EFI_TIME tm;
-    gk3_logf("gk3probe %s  (read-only probe, docs/boot-entry-design.md E3)\n", GK3PROBE_VERSION);
+    gk3_logf("gk3probe %s  (read-only probe)\n", GK3PROBE_VERSION);
     gk3_logf("timer: cntfrq=%llu Hz\n", (unsigned long long)gk3_tick_hz());
     gk3_memset(&tm, 0, sizeof(tm));
     EFI_STATUS st = gk3_rt->GetTime(&tm, NULL);
@@ -1203,7 +1203,7 @@ static void step_display(void)
         gk3_logf("  text mode %d: %s %llux%llu%s\n", m, EFI_ERROR(st) ? gk3_efi_strerror(st) : "ok",
                  (unsigned long long)cols, (unsigned long long)rows, m == co->Mode->Mode ? "  <- current" : "");
     }
-    /* 设计稿 E3：CJK 与破折号能不能显示。EFI_WARN_UNKNOWN_GLYPH = 固件字体里没有 */
+    /* CJK 与破折号能不能显示。EFI_WARN_UNKNOWN_GLYPH = 固件字体里没有 */
     st = co->OutputString(co, (CHAR16 *)u"cjk_test: 中文 — 引导菜单\r\n");
     gk3_logf("cjk_test OutputString: %s\n", gk3_efi_strerror(st));
 }
@@ -1360,7 +1360,7 @@ static void step_protocols(void)
     }
 }
 
-/* ------------------------------------------------------------------ 10. 缓冲区 LoadImage + StartImage（E4 门槛的前置） */
+/* ------------------------------------------------------------------ 10. 缓冲区 LoadImage + StartImage（从内存交接内核的前提） */
 
 /* 本探针自己的厂商 GUID：给缓冲区镜像一个可辨认的设备路径（同 systemd-boot linux.c:43-69 的做法） */
 static const EFI_GUID payload_guid = {0x646eb8a6, 0x6379, 0x4025, {0x86, 0x78, 0x1d, 0x5b, 0x68, 0x1c, 0xa7, 0x93}};

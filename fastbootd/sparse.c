@@ -10,7 +10,7 @@
  * ★ 主机按 max-download-size 切片时，每一片都是一份完整的 sparse（total_blks 相同），自己不管的区间用
  *   DONT_CARE 跳过（fastboot/fastboot.cpp resparse_file）⇒ DONT_CARE 绝不能写零，否则后一片会抹掉前一片。
  * ★ 先整份校验、再写：任何 chunk 越界、长度对不上、块数合计不等于 total_blks、尾部有多余字节，一律整份拒绝，
- *   一个字节都不写（fastboot-design §4.2.1"任何 chunk 越界即拒"）。
+ *   一个字节都不写。
  */
 #include <string.h>
 

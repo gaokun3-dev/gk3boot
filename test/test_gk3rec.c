@@ -23,7 +23,7 @@ void test_gk3rec(void)
     gk3_rec_seal(rec);
     CHECK_EQ(gk3_rec_validate(rec), GK3_EVERSION);
 
-    /* 首跑迁移：存量 BCB = 一次没执行的恢复出厂（§4.8 的代价那一行） */
+    /* 首跑迁移：存量 BCB = 一次没执行的恢复出厂（迁移的代价：升级之前遗留的这类请求不再执行） */
     gk3_rec_init(rec);
     memset(bcb, 0, sizeof(bcb));
     {

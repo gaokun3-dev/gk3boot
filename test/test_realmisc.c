@@ -22,7 +22,7 @@ void test_realmisc(void)
     CHECK_EQ(bi.kind, GK3_BCB_NONE);
     CHECK(gk3_is_zero(m, 2048), "BCB 2 KiB 全零");
 
-    /* BCAB：设计稿 §2.3 那段 dump；CRC 盘上字节 67 dd c3 20（= 小端 0x20c3dd67） */
+    /* BCAB：实机 misc 的那段 dump；CRC 盘上字节 67 dd c3 20（= 小端 0x20c3dd67） */
     CHECK_MEM(m + 2048, want_bcab, 32);
     CHECK_EQ(gk3_bcab_validate(m + 2048), GK3_OK);
     CHECK_EQ(gk3_bcab_crc(m + 2048), 0x20c3dd67u);
@@ -35,7 +35,7 @@ void test_realmisc(void)
     CHECK(s.priority == 14 && s.tries == 0 && !s.successful, "_b = 14/0/未成功（不可启动）");
     CHECK(!gk3_slot_bootable(&s), "_b 不可启动");
 
-    /* 2K+32 到 32K 全零 ⇒ 8 KiB 处的 GK3 记录位置实机上空着（E1 的"无人使用"之一半：盘上证据） */
+    /* 2K+32 到 32K 全零 ⇒ 8 KiB 处的 GK3 记录位置实机上空着（"无人使用"的盘上证据） */
     CHECK(gk3_is_zero(m + 2080, 32768 - 2080), "2080–32767 全零");
     CHECK_EQ(gk3_rec_validate(m + 8192), GK3_EMAGIC);
 

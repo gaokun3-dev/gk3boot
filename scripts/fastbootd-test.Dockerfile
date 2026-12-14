@@ -1,4 +1,4 @@
-# gk3-fastbootd（S7a）的构建与离线测试环境：静态编译 + loop 盘夹具 + 真 fastboot 主机工具。
+# gk3-fastbootd 的构建与离线测试环境：静态编译 + loop 盘 + 真 fastboot 主机工具。
 # 由 scripts/test-fastbootd.sh 调用；镜像名 fbd-gk3-fastbootd-test。
 # ★ 与 gk3boot-build.Dockerfile 同一个 Debian 13 基础镜像（arm64，Mac 上原生）。
 # ★ fastboot 主机工具用 Debian 包里的真 fastboot（android-platform-tools），不是我们自己写的客户端 ——

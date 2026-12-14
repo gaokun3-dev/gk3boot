@@ -1,5 +1,5 @@
 /*
- * H2 交接：内存里的内核 PE（EFI stub / zboot）+ ramdisk + dtb + cmdline → LoadImage / StartImage。
+ * 交接：内存里的内核 PE（EFI stub / zboot）+ ramdisk + dtb + cmdline → LoadImage / StartImage。
  * 设计与交接防御见 README.md。
  *
  * 照 systemd-boot 257.13 的写法重写（不拷代码）：
@@ -10,7 +10,7 @@
  *   - initrd：LINUX_EFI_INITRD_MEDIA_GUID 的 Vendor 媒体路径 + LoadFile2，先查有没有人已经装过：initrd.c:12-110
  *   - 顺序同 boot.c image_start（:2543-2656）：LoadImage(:2574) → DTB(:2582) → initrd(:2588)
  *     → LoadOptions(:2622-2624) → StartImage(:2631)
- *   - 不调 ExitBootServices，由内核 EFI stub 自己做（§2.2：dtb 的 memory 节点大小为 0，内存图只能来自 EFI）。
+ *   - 不调 ExitBootServices，由内核 EFI stub 自己做（boot_x 里 dtb 的 memory 节点大小为 0，内存图只能来自 EFI）。
  *   - 不做 arm64 用不到的 x86 compat 入口回退（linux.c:146-151、boot.c:2636-2654）。
  *
  * 内核这一侧（libstub，v7.2-rc2）：zboot.c:35-100 只取 LoadedImage 的 LoadOptions，不看 FilePath / DeviceHandle；

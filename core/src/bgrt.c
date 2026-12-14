@@ -1,4 +1,4 @@
-/* 开机Logo（规格8.12）：经ACPI表找固件的BGRT（Boot Graphics Resource Table），解码它指向的BMP。
+/* 开机Logo（README §5.10）：经ACPI表找固件的BGRT（Boot Graphics Resource Table），解码它指向的BMP。
  * 只读调用者给的内存：UEFI里ACPI表与图片都按物理地址恒等映射，主机测试则在自己的内存里拼表。
  * RSDP、XSDT、每一张BGRT都先核对签名、长度与校验和，再用其中的字段；BMP的每一次读取都落在文件头给出的
  * 文件大小之内（同Linux的efi-bgrt）。 */

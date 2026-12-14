@@ -2,8 +2,8 @@
 #
 #   make test            主机单测（ASan + UBSan），向量在 test/vectors/
 #   make upstream        与真正的 libboot_control.cpp 逐字节对拍（要 refs/，先跑 scripts/clone-refs.sh）
-#   make freestanding    按 UEFI 的条件编 aarch64 目标文件，并断言没有任何外部符号依赖（T9）
-#   make gk3-misc        主机版 CLI（dump misc / gpt / boot.img；init = 安装器初始化 misc，S10）
+#   make freestanding    按 UEFI 的条件编 aarch64 目标文件，并断言没有任何外部符号依赖
+#   make gk3-misc        主机版 CLI（dump misc / gpt / boot.img；init = 安装器初始化 misc）
 #   make gk3-misc-static Linux 上静态链接的 gk3-misc（手工检查、初始化 misc 用）
 #   make misc-test       gk3-misc init 的字节测试（期望值由 Python 独立算，test/misc/run.sh）
 #   make fastbootd       执行端 gk3-fastbootd 的主机版（ASan + UBSan；macOS 上也能编，只是没有 USB / 挂载 ESP）
@@ -95,7 +95,7 @@ gk3-misc-static: $(B)/gk3-misc.static
 misc-test: $(B)/gk3-misc
 	bash test/misc/run.sh
 
-# —— 执行端 gk3-fastbootd（S7a） ——
+# —— 执行端 gk3-fastbootd ——
 FBD_SRC  := $(wildcard fastbootd/*.c)
 FBD_HDR  := fastbootd/fbd.h core/include/gk3core.h
 # 版本串同 scripts/version.sh（build-fastboot-img.sh 与 build-prebuilt.sh 也用它）

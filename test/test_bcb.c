@@ -24,7 +24,7 @@ void test_bcb(void)
     gk3_bcb_info info;
     uint8_t d1[20];
 
-    /* GBL libmisc/src/lib.rs:237-260 的向量（boot-rescue 在我们这里归 UNKNOWN：本机没有 rescue 模式，§4.3.4） */
+    /* GBL libmisc/src/lib.rs:237-260 的向量（boot-rescue 在我们这里归 UNKNOWN：本机没有 rescue 模式） */
     CHECK_EQ(kind("", NULL), GK3_BCB_NONE);
     CHECK_EQ(kind("boot-wrong", NULL), GK3_BCB_UNKNOWN);
     CHECK_EQ(kind("boot-recovery", NULL), GK3_BCB_RECOVERY);

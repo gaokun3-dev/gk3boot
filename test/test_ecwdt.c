@@ -1,5 +1,5 @@
-/* EC 的开机看门狗（core/src/ecwdt.c）：帧、回包校验与重试。PEC 的期望值由 experiments/ec-boot-watchdog-20261213 的
- * ec_frame.py 按固件 HwEcLib 的算法算出（初值 CRC8(0x70) = 0x57 与固件里的常数一致）。 */
+/* EC 的开机看门狗（core/src/ecwdt.c）：帧、回包校验与重试。PEC 的期望值按固件 HwEcLib 的算法
+ * 另行算出（初值 CRC8(0x70) = 0x57 与固件里的常数一致）。 */
 #include "t.h"
 
 /* 假传输：第 n 次尝试按 script[n] 行事（越界按最后一项）；记下调用次数、等待、最后一次收到的帧 */

@@ -2,7 +2,7 @@
  * gk3ecwdt —— 停止 EC 的开机看门狗（EC 命令 0x55 op 3，帧与回包校验在 libgk3core 的 core/src/ecwdt.c）。
  *
  * 固件每次开机以 60 秒武装它，从内部存储启动时只在 ExitBootServices 时停止；到期后平板先收到一次电源键事件（扫描码
- * 0x0102，菜单把它当作确认），随后关机再开机（调查见工作区 experiments/ec-boot-watchdog-20261213/REPORT.md）。第二级在等人处理的
+ * 0x0102，菜单把它当作确认），随后关机再开机（推断是 EC 按住了电源键，直到 PMIC 的长按关机）。第二级在等人处理的
  * 状态里停止它，之后不再武装：按键调出的菜单与 fail-open 菜单画出后（efi/boot/menu.c），以及没有 GOP 的 fail-open
  * 在 60 秒关机之前（efi/boot/gk3boot.c）。fail-open 不停的话，没人操作时每约 60 秒重启一次。
  *

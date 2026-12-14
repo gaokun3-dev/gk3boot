@@ -1,5 +1,5 @@
 #!/bin/bash
-# gk3-misc init（S10，安装器初始化 misc）的主机测试：期望字节由 Python 独立算（zlib.crc32 / hashlib.sha1），不抄 C 的实现。
+# gk3-misc init（安装器初始化 misc）的主机测试：期望字节由 Python 独立算（zlib.crc32 / hashlib.sha1），不抄 C 的实现。
 #
 #   bash test/misc/run.sh      （或 make misc-test；先 make gk3-misc）
 #

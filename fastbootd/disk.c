@@ -1,4 +1,4 @@
-/* gk3-fastbootd：目标盘与分区白名单（fastboot-design §4.4、§4.10；boot-entry-design §4.4.1）。
+/* gk3-fastbootd：目标盘与分区白名单（README §6.4）。
  *
  * 规则：
  *   1. 目标盘：cmdline 有 gk3.disk=<misc 的 PARTUUID>（gk3boot 传）就只认 misc 是这个 PARTUUID 的那块盘；

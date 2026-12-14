@@ -54,7 +54,7 @@ if [ -n "${GK3_TEST_KERNEL:-}" ]; then
     [ -f "$GK3_TEST_KERNEL" ] || { echo "✗ $GK3_TEST_KERNEL 不存在" >&2; exit 2; }
     MNT+=(-v "$GK3_TEST_KERNEL:/testkernel/vmlinuz:ro" -e GK3_TEST_KERNEL=/testkernel/vmlinuz)
 fi
-# S7c 执行端端到端（exec-* 场景）：fastboot.img（build-fastboot-img.sh）与 build/cache-fbi/（initramfs/test/run-tests.sh
+# 执行端端到端（exec-* 场景）：fastboot.img（build-fastboot-img.sh）与 build/cache-fbi/（initramfs/test/run-tests.sh
 # --prep）都在时自动加上；测试内核换成 cache-fbi 那一份 —— overlay 里的模块必须与内核同版本。
 FB=$ROOT/build
 if [ -s "$FB/fastboot/fastboot.img" ] && [ -s "$FB/cache-fbi/vmlinuz" ] && [ -s "$FB/cache-fbi/modules/order" ]; then

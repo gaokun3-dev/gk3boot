@@ -8,7 +8,7 @@
  *   v2：1648 dtb_size  1652 dtb_addr(u64)
  * 各段按 page_size 对齐依次排在头那一页之后。
  * id 前 20 字节 = SHA1(kernel‖le32(len), ramdisk‖len, second‖len[, recovery_dtbo‖len][, dtb‖len])
- * —— 设计稿 §2.2 对 out/issues-1791053208/boot.img 复算过（9274d5f8…e885e0），
+ * —— 对 out/issues-1791053208/boot.img 复算过（9274d5f8…e885e0），
  * test_bootimg.c 用同一份镜像再核一次。 */
 #include "gk3core.h"
 

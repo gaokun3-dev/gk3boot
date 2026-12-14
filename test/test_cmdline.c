@@ -18,7 +18,7 @@ void test_cmdline(void)
     CHECK(gk3_bootimg_cmdline(&b, base, sizeof(base)) > 0, "取头里的 cmdline");
 
     /* 实机 /proc/cmdline = "initrd=\<mid>\android\slot_a\ramdisk.img " + cmdline.txt + " androidboot.slot_suffix=_a"
-     * （systemd-boot 在 options 前加 initrd=，§4.3.1 说入口不加它）。去掉 initrd= 那个 token 应与入口的输出逐字节相同。 */
+     * （systemd-boot 在 options 前加 initrd=，入口不加它）。去掉 initrd= 那个 token 应与入口的输出逐字节相同。 */
     memcpy(want, pc, len);
     want[len] = 0;
     while (len && (want[len - 1] == '\n' || want[len - 1] == '\r'))
@@ -30,7 +30,7 @@ void test_cmdline(void)
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_OK);
         CHECK_STR(out, p ? p + 1 : "");
     }
-    /* 入口的完整追加（§4.3.1 的顺序）：经第一级启动的试启动版本 */
+    /* 入口的完整追加（README §5.4 的顺序）：经第一级启动的试启动版本 */
     {
         gk3_android_args a = {.slot = 1, .bootloader = "gk3boot-1.0.0", .event = "fallback", .s1 = "1.0.0",
                               .dir = "1.0.1", .trial = true};
@@ -69,7 +69,7 @@ void test_cmdline(void)
         CHECK_STR(out, "x androidboot.slot_suffix=_a androidboot.bootloader=gk3boot-0.4.0 androidboot.gk3boot.event=none "
                        "androidboot.gk3boot.mode=action");
     }
-    /* 观察模式（E4）：mode 排在 s1 那几项之后；base 里混进来的旧 gk3boot.* 键被换掉 */
+    /* 观察模式：mode 排在 s1 那几项之后；base 里混进来的旧 gk3boot.* 键被换掉 */
     {
         gk3_android_args a = {.slot = 0, .bootloader = "gk3boot-0.1.0-e4.g5c13441", .event = "none", .s1 = "0.4.0",
                               .dir = "0.4.0", .mode = "observe"};
@@ -85,7 +85,7 @@ void test_cmdline(void)
         a.mode = "ob serve";
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_EINVAL);
     }
-    /* 动作模式（S5 后续）：streak 排在 mode 之后；旧的 streak 被换掉；值照样过滤 */
+    /* 动作模式：streak 排在 mode 之后；旧的 streak 被换掉；值照样过滤 */
     {
         gk3_android_args a = {.slot = 1, .bootloader = "gk3boot-0.2.0", .event = "fallback", .mode = "action",
                               .streak = "4"};
@@ -100,7 +100,7 @@ void test_cmdline(void)
         a.streak = "4 5";
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_EINVAL);
     }
-    /* S15：分派开着时多一项 androidboot.gk3boot.dispatch=1（排最后；旧的被换掉）；不给就不出现 */
+    /* 分派开着时多一项 androidboot.gk3boot.dispatch=1（排最后；旧的被换掉）；不给就不出现 */
     {
         gk3_android_args a = {.slot = 0, .bootloader = "gk3boot-0.4.0", .event = "none", .s1 = "0.4.0", .dir = "0.4.0",
                               .mode = "action", .streak = "1", .dispatch = "1"};
@@ -154,7 +154,7 @@ void test_cmdline(void)
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_EINVAL);
     }
 
-    /* 执行端（§4.4.1）：规则同 LiveCD 启动项的过滤，再去 deferred_probe_timeout */
+    /* 执行端：规则同 LiveCD 启动项的过滤，再去 deferred_probe_timeout */
     {
         gk3_fastboot_args f = {"bootloader", 0, "1.0.0", "53912ab2-33ac-49d2-a099-94fed8664a26", NULL, false, false, NULL};
         CHECK_EQ(gk3_cmdline_fastboot(base, &f, out, sizeof(out)), GK3_OK);
@@ -166,7 +166,7 @@ void test_cmdline(void)
         CHECK_EQ(gk3_cmdline_fastboot("panic=5 gk3.mode=x initrd=y", &f, out, sizeof(out)), GK3_OK);
         CHECK_STR(out, "initrd=y panic=10 gk3.mode=fastboot gk3.why=bootloader gk3.slot=a gk3.bootver=1.0.0 "
                        "gk3.disk=53912ab2-33ac-49d2-a099-94fed8664a26");
-        /* S7c：gk3.esp / gk3.dispatch / gk3.fbtcp 只在给了时追加；base 里的同名 gk3.* 一律先去掉（不让 boot.img 冒充入口） */
+        /* gk3.esp / gk3.dispatch / gk3.fbtcp 只在给了时追加；base 里的同名 gk3.* 一律先去掉（不让 boot.img 冒充入口） */
         f.esp = "6d7ac5a1-8b3e-4f24-9a52-0c0ffee00001";
         f.dispatch = true;
         f.fbtcp = true;

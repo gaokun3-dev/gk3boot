@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gk3-fastbootd 离线测试的夹具（S7a）。在 fbd-gk3-fastbootd-test 容器里跑（mkfs.vfat / mtools），
+"""gk3-fastbootd 离线测试用的盘镜像与测试数据生成器。在 fbd-gk3-fastbootd-test 容器里跑（mkfs.vfat / mtools），
 macOS 上不带 ESP 镜像也能跑（只出 ESP 目录树，给 --esp-dir 用）。
 
   fbd_fixture.py mkdisk  --layout factory|dual|dup|missing --out DISK --stage DIR [--seed N] [--esp migrating|s1|bare]

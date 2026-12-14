@@ -45,9 +45,9 @@ const EFI_GUID gk3_guid_gop = {0x9042a9de, 0x23dc, 0x4a38, {0x96, 0xfb, 0x7a, 0x
 /* UEFI 规范 12.7 EFI_ABSOLUTE_POINTER_PROTOCOL、12.5 EFI_SIMPLE_POINTER_PROTOCOL */
 const EFI_GUID gk3_guid_abs_pointer = {0x8d59d32b, 0xc655, 0x4ae9, {0x9b, 0x15, 0xf2, 0x59, 0x04, 0x99, 0x2a, 0x43}};
 const EFI_GUID gk3_guid_simple_pointer = {0x31878c87, 0x0b75, 0x11d5, {0x9a, 0x4f, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
-/* Protocol/PartitionInfo.h:21（设计稿 §2.1） */
+/* Protocol/PartitionInfo.h:21 */
 const EFI_GUID gk3_guid_partition_info = {0x8cf2f62c, 0xbc9b, 0x4821, {0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0}};
-/* 高通 EFI_USB_DEVICE_PROTOCOL：设计稿 §2.1（BIOS 2.16 UsbDeviceDxe 静态分析；ABL EFIUsbDevice.h:359-370） */
+/* 高通 EFI_USB_DEVICE_PROTOCOL（BIOS 2.16 UsbDeviceDxe 静态分析；ABL EFIUsbDevice.h:359-370） */
 const EFI_GUID gk3_guid_usb_device = {0xd9d9ce48, 0x44b8, 0x4f49, {0x8e, 0x3e, 0x2a, 0x3b, 0x92, 0x7d, 0xc6, 0xc1}};
 /* Protocol/UsbFunctionIo.h:26-29 */
 const EFI_GUID gk3_guid_usbfn_io = {0x32d2963a, 0xfe5d, 0x4f30, {0xb6, 0x33, 0x6e, 0x5d, 0xc5, 0x58, 0x03, 0xcc}};
@@ -629,7 +629,7 @@ bool gk3_log_open_seq(gk3_logfile *lf, EFI_HANDLE dev, const CHAR16 *dir, const 
     lf->dev = dev;
     if (!dev || !(root = open_volume(dev)))
         return false;
-    /* ESP 快满时干脆不写：QEMU 夹具（AAVMF 2025.02 的 FAT 驱动）实测，在满盘上建目录会返回 VOLUME_FULL，
+    /* ESP 快满时干脆不写：QEMU 测试环境（AAVMF 2025.02 的 FAT 驱动）实测，在满盘上建目录会返回 VOLUME_FULL，
      * 却留下一个起始簇为 0（= 指向根目录）的目录项 —— FAT 坏了、目录成环（README §8.2 的 espfull 场景）。
      * 日志永远不值得冒这个险。拿不到 FileSystemInfo 也按"别写"处理。 */
     {
@@ -1115,7 +1115,7 @@ EFI_STATUS gk3_dir_each(EFI_HANDLE dev, const CHAR16 *path, gk3_dir_cb cb, void 
     return st;
 }
 
-/* ------------------------------------------------------------------ 读文件 / 自己的路径（S7c） */
+/* ------------------------------------------------------------------ 读文件 / 自己的路径 */
 
 EFI_STATUS gk3_file_read(EFI_HANDLE dev, const CHAR16 *path, void **out, size_t *out_len, size_t max)
 {

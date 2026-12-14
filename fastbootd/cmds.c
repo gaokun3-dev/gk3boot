@@ -1,6 +1,6 @@
-/* gk3-fastbootd：命令（fastboot-design §4.5 的表 + boot-entry-design §4.4.2 的改动）。
+/* gk3-fastbootd：命令（README §6.4）。
  *
- * 写盘的总规矩（§4.10）：
+ * 写盘的总规矩：
  *   · 只经 fb_part_write / fb_misc_write（白名单 + 越界检查都在 disk.c）；
  *   · 写前：重读主 GPT 核对没变（fb_disk_recheck），INFO 打出"盘型号 + 分区名 + 分区号 + PARTUUID + 起止 LBA"；
  *   · 写后：fsync + 丢缓存，再逐字节读回比对（raw / sparse / 擦除都一样）；
@@ -197,7 +197,7 @@ static int write_image(fb_ctx *c, int pi, uint64_t *lowest)
     return 0;
 }
 
-/* ---------------------------------------------------------------- set_active（boot-entry-design §4.4.2） */
+/* ---------------------------------------------------------------- set_active（README §6.4） */
 
 static int read_part_cb(void *ctx, uint64_t off, void *buf, size_t len)
 {
@@ -271,7 +271,7 @@ static int do_set_active(fb_ctx *c, unsigned slot, bool from_flash)
     /* ② boot_x 是完整可校验的 boot.img（gk3boot 从分区启动，坏的切过去也起不来） */
     if (check_boot_part(slot, why, sizeof(why), NULL, NULL, &b))
         REFUSE("%s", why);
-    /* ③ super 的 LP 元数据服务槽 x（必要条件，不充分 —— _b 的陈旧元数据也能过这一条，fastboot-design §2.6） */
+    /* ③ super 的 LP 元数据服务槽 x（必要条件，不充分 —— 新装机器上 _b 的陈旧元数据也能过这一条） */
     le = fb_lp_read(read_part_cb, &sp, slot, &lp);
     if (le)
         REFUSE("super: %s", le);
@@ -282,7 +282,7 @@ static int do_set_active(fb_ctx *c, unsigned slot, bool from_flash)
     if (!gk3_slot_bootable(&si) && !G.flashed_boot[slot])
         REFUSE("slot _%c is marked unbootable (priority %u, tries %u, not successful); flash boot_%c in this session first",
                'a' + slot, si.priority, si.tries, 'a' + slot);
-    /* 不看 ESP（规格 8.11）：新布局没有 ESP 副本；迁移期间两槽的旧入口条目都经第一级、由第二级按 BCAB 选槽，
+    /* 不看 ESP：新布局没有 ESP 副本；迁移期间两槽的旧入口条目都经第一级、由第二级按 BCAB 选槽，
      * 直连条目只是迁移完成之前额外保留的启动路径。loader.conf 的 default 也不改：默认项归外层与 Android 里的设置管。 */
     if (st == GK3_MERGE_SNAPSHOTTED)
         fb_info(c, "Changing the active slot with a snapshot applied may cancel the update.");   /* commands.cpp:363-366 */
@@ -448,7 +448,7 @@ static void cmd_flash(fb_ctx *c, const char *name)
     if (write_image(c, pi, &lowest))
         return;
     if (pi == FB_P_BOOT_A || pi == FB_P_BOOT_B) {
-        /* ESP 副本只在这一槽的直连条目存在时同步（迁移尚未完成的旧布局，规格 8.11 / P17）；没有就跳过，不算失败 */
+        /* ESP 副本只在这一槽的直连条目存在时同步（迁移尚未完成的旧布局，README §6.5）；没有就跳过，不算失败 */
         unsigned slot = pi == FB_P_BOOT_B;
         fb_esp esp;
         char err[256];
@@ -472,7 +472,7 @@ static void cmd_flash(fb_ctx *c, const char *name)
     fb_okay(c, "%s", "");
 }
 
-/* ---------------------------------------------------------------- erase（§4.6.1 第 2、3 步） */
+/* ---------------------------------------------------------------- erase（userdata / metadata，擦法见 README §6.4） */
 
 int fb_erase_part(fb_ctx *c, int pi)
 {
@@ -643,7 +643,7 @@ void fb_do_reboot(fb_reboot_kind k)
     exit(code);
 }
 
-/* ---------------------------------------------------------------- 进入时（boot-entry-design §4.3.4） */
+/* ---------------------------------------------------------------- 进入时（按 gk3.why 处理 BCB） */
 
 void fb_entry(void)
 {
@@ -676,7 +676,7 @@ void fb_entry(void)
         break;
     case GK3_BCB_WIPE:
     case GK3_BCB_PROMPT_WIPE:
-        snprintf(G.entry_note, sizeof(G.entry_note), "BCB holds a pending %s — left for the executor UI (S7b)",
+        snprintf(G.entry_note, sizeof(G.entry_note), "BCB holds a pending %s — left for the executor UI",
                  gk3_bcb_kind_name(bi.kind));
         break;
     case GK3_BCB_NONE:

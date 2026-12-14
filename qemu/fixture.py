@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gk3boot QEMU 测试盘工具：造盘、做快照、比快照、写 AAVMF 变量（设计稿 §5 S3）。
+"""gk3boot QEMU 测试盘工具：造盘、做快照、比快照、写 AAVMF 变量。
 
 在 scripts/gk3boot-build.Dockerfile 的容器里跑（要 mkfs.vfat / mtools / virt-fw-vars）。
 
@@ -20,7 +20,7 @@
                       [--s2-cur V] [--s2-trial V] [--s2-left N] [--s2-slot a|b|any] [--s2-state none|pending|failed]
                       [--s2-req-id HEX] [--s2-last a|b|none] [--rec-version N] [--zero-rec]
                       改盘上 misc+8 KiB 的 GK3 记录（没有有效记录就先建一份空的）、重算 CRC —— 在两次 QEMU 之间冒充
-                      Android 侧（HAL 开机完成清 streak）；--retired-bytes：冒充降级期间旧 HAL 写入的停用字段（规格 4.2）；
+                      Android 侧（HAL 开机完成清 streak）；--retired-bytes：冒充降级期间旧 HAL 写入的停用字段；
                       --s2-*：第二级版本块（384–528）；--rec-version：改记录版本号（magic 不变、CRC 重算）；
                       --zero-rec：2 KiB 全部清零（= 没有记录）
   fixture.py esp-put  DISK MANIFEST PATH (--file SRC | --text TEXT | --trial V,SLOT,TRIES,ID)   往 ESP 上写一个文件
@@ -29,7 +29,7 @@
   fixture.py esp-get  DISK MANIFEST PATH OUT      从盘上的 ESP 取一个文件
   fixture.py misc-get DISK MANIFEST OUT           取 misc 分区的前 64 KiB（gk3boot 读的那一段）
 
-gk3boot（S5）的 QEMU 测试另用这几样（qemu/run-boot-tests.sh）：
+gk3boot 第二级的 QEMU 测试另用这几样（qemu/run-boot-tests.sh）：
   fixture.py initramfs  --init ELF --marker STR --out FILE [--rab]   最小initramfs（newc cpio + gzip，同Android ramdisk的压缩）；
                         --rab多出first_stage_ramdisk/与system/bin/recovery（BOARD_USES_RECOVERY_AS_BOOT的结构）
   fixture.py fdt-mark   IN.dtb OUT.dtb NAME VALUE                给根节点加一个字符串属性（证明内核用的是我们装的 dtb）
@@ -182,7 +182,7 @@ def minimal_fdt():
 
 
 def esp_tree(stage, variant, loader_default="*-android-a.conf"):
-    """gk3probe（S4）的盘：在 stage 目录下摆出 0.3.0 之前安装器写的 ESP（systemd-boot + 直连条目）与探针的条目。
+    """gk3probe 的盘：在 stage 目录下摆出 0.3.0 之前安装器写的 ESP（systemd-boot + 直连条目）与探针的条目。
     返回条目文件名等信息。"""
     def put(rel, data):
         p = os.path.join(stage, rel)
@@ -219,7 +219,7 @@ def esp_tree(stage, variant, loader_default="*-android-a.conf"):
     # 条目带启动计数（+3），顺带验证 LoaderBootCountPath；OneShot 写不带计数的 id "gk3probe.conf"
     # （systemd-boot 去掉计数后比 id，boot.c:1340-1376）。上机步骤用不带计数的文件名，见 README §8.2。
     put("loader/entries/gk3probe+3.conf", (
-        "title      gk3probe (E3) — 只读探针\n"
+        "title      gk3probe — 只读探针\n"
         "sort-key   zzgk3probe\n"
         "efi        /EFI/gk3boot/probe/gk3probe.efi\n"
         "options    gk3probe.hold=1 gk3probe.keyscan=3000\n").encode())
@@ -227,7 +227,7 @@ def esp_tree(stage, variant, loader_default="*-android-a.conf"):
 
 
 # —— 两级加载（第一级 + 版本目录里的第二级）的 ESP ——
-# 单一条目 loader/entries/gk3-android.conf：71 字节，sha256 见下（规格 2.1）
+# 单一条目 loader/entries/gk3-android.conf：71 字节，sha256 见下（README §2.2）
 GK3_ANDROID_CONF = b"title      Android\nsort-key   0gk3\nefi        /EFI/gk3boot/gk3boot.efi\n"
 assert sha256(GK3_ANDROID_CONF) == "62802245c7d9d221fa8e105b3735c18ba2d5930ddaa9d87c87a1a6103c19646c"
 LEGACY_VER = "0.3.0"
@@ -248,7 +248,7 @@ def s2_source(what, legacy_efi):
 
 
 def trial_text(spec):
-    """登记文件 EFI/gk3boot/trial（规格 4.5）：V,SLOT,TRIES,ID → 五行文本（不在这里校验，反例也能写）"""
+    """登记文件 EFI/gk3boot/trial（README §3.6）：V,SLOT,TRIES,ID → 五行文本（不在这里校验，反例也能写）"""
     v, slot, tries, rid = spec.split(",")
     return ("GK3TRIAL 1\nversion=%s\nslot=%s\ntries=%s\nid=%s\n" % (v, slot, tries, rid)).encode()
 
@@ -260,7 +260,7 @@ def sd_files(put, loader_conf):
     put("loader/loader.conf", loader_conf.encode())
 
 
-# Visor 的 boot.conf（规格 3.1）：(a) ESP 上还有其他系统（显示菜单、倒计时 5 秒），(b) 只有 Android（不显示菜单）。各 119 字节
+# Visor 的 boot.conf（安装器写入的两种）：(a) ESP 上还有其他系统（显示菜单、倒计时 5 秒），(b) 只有 Android（不显示菜单）。各 119 字节
 VISOR_CONF_HEAD = "# gaokun3: written once by the installer; Android does not change this file.\nselfheal=0\n"
 VISOR_CONF = {"a": VISOR_CONF_HEAD + "autoboot=0\ndefault=gk3-android\n",
               "b": VISOR_CONF_HEAD + "autoboot=1\ndefault=gk3-android\n"}
@@ -273,7 +273,7 @@ def esp_s1(put, a):
     单一条目 gk3-android.conf。--s1-options：另写一个测试条目 gk3-s1test.conf（sort-key 0gk2，排在 gk3-android.conf
     之前，所以是默认项），efi 同样指向第一级，带这些 options；再给 --s1-oneshot 时它排在最后（sort-key zzgk3s1test），
     只经 LoaderEntryOneShot 进入，默认项仍是 gk3-android.conf。--fastboot-img：执行端放进每个 real 版本目录。
-    --visor：外层换成 Visor（EFI/BOOT/BOOTAA64.EFI，boot.conf 按 --visor-conf 取规格 3.1 的 (a) 或 (b)，新装的盘上
+    --visor：外层换成 Visor（EFI/BOOT/BOOTAA64.EFI，boot.conf 按 --visor-conf 取 VISOR_CONF 的 (a) 或 (b)，新装的盘上
     没有 systemd-boot 与 loader.conf）；Visor 按标题把条目分组，所以不写测试条目，要给第二级的选项用
     --android-options 写进 gk3-android.conf（条目 ID 仍是 gk3-android）。--windows：EFI/Microsoft/Boot/bootmgfw.efi
     放假的 Windows 启动管理器（gk3-fake-windows.efi，打印启动它的条目 ID 后关机），外层把它自动发现为一个条目
@@ -324,9 +324,9 @@ def old_entry_text(slot, ver):
 
 
 def migrate(files, a, stage1):
-    """冒充新 ROM 的 postinstall 从 0.3.0 布局迁移（规格 10.2.2–10.2.4、7.3 M2–M6）：
+    """冒充新 ROM 的 postinstall 从 0.3.0 布局迁移（README §2.3）：
       current 不存在或所指目录没有 gk3boot.efi 时写成目标槽旧入口条目 efi 行里的版本（目标槽没有就取另一槽；
-      --migrate-no-current 时不写，冒充 10.2.2 里"不写"的那些情形）；写版本目录 V1 与登记文件（目标槽、3 次）；
+      --migrate-no-current 时不写，冒充 postinstall 不写指针文件的那些情形）；写版本目录 V1 与登记文件（目标槽、3 次）；
       第一级与 gk3-android.conf 不存在时写入；两槽的旧入口条目只把 efi 行换成第一级、删去 version 行、其余逐字节保留，
       改名为不带计数的 gk3boot-android-<x>.conf，某槽没有时新建；删除 .staged。"""
     v1, what = a.migrate.split("=", 1)
@@ -504,7 +504,7 @@ def cmd_mkdisk(a):
             ba, _ = synth_bootimg("fixture-a")
             src_a = "synthetic"
         if a.corrupt_a:
-            # 坏一个 kernel 字节、头里的 id 不动 → SHA1(id) 对不上（§4.3.3 的 boot_corrupt）
+            # 坏一个 kernel 字节、头里的 id 不动 → SHA1(id) 对不上（事件 boot_corrupt）
             ba = bytearray(ba)
             ba[2048 + 4096] ^= 0xff
             ba = bytes(ba)
@@ -631,7 +631,7 @@ def cmd_diff(a):
     changed = sorted(k for k in set(b["esp"]) & set(c["esp"]) if b["esp"][k] != c["esp"][k])
     logs = [x for x in added if (x.startswith("EFI/gk3boot/probe/log-") or x.startswith("EFI/gk3boot/log/boot-"))
             and x.endswith(".txt")]
-    # 外层是 Visor 时它每次开机都改写自己的日志（规格 1.1）
+    # 外层是 Visor 时它每次开机都改写自己的日志
     outer_log = ["EFI/visor/boot.log"] if "EFI/visor/boot.conf" in b["esp"] else []
     # systemd-boot 自己做的计数改名：loader/entries/gk3probe+N[-M].conf → 另一个计数（内容不变）
     counted = ("loader/entries/gk3probe+", "loader/entries/gk3boot-e4+", "loader/entries/gk3boot-android-")
@@ -829,7 +829,7 @@ def cmd_esp_get(a):
     shutil.rmtree(tmp)
 
 
-# ---------------------------------------------------------------- gk3boot（S5）测试用的产物
+# ---------------------------------------------------------------- gk3boot 第二级测试用的产物
 
 def cpio_newc(entries):
     """entries: (name, mode, data, rdev_major, rdev_minor)。newc 格式（"070701"，内核 init/initramfs.c）。"""
@@ -893,7 +893,7 @@ def fdt_add_root_prop(dtb, name, value):
     return bytes(head) + new_struct + new_strings
 
 
-EXEC_HOOK = r"""# S7c 端到端的测试钩子（只在测试 overlay 里有）：/init 解析完 cmdline 之后 source
+EXEC_HOOK = r"""# 执行端端到端场景（exec-*）的测试钩子（只在测试 overlay 里有）：/init 解析完 cmdline 之后 source
 for m in %(mods)s; do insmod /lib/modules-test/$m 2>/dev/null || echo "[test-hook] insmod $m failed" > /dev/console; done
 GK3_UDC=dummy_udc.0
 GK3_TRACE=1
@@ -919,7 +919,7 @@ EXEC_HOOK_KEYS = r"""# 按键（测试）：主菜单上要按的键
 
 
 def cmd_exec_initrd(a):
-    """执行端的 initrd（S7c 端到端）：fastboot.img 原样 + 一段测试 overlay（gzip cpio 直接拼，内核按顺序解；
+    """执行端的 initrd（exec-* 端到端场景）：fastboot.img 原样 + 一段测试 overlay（gzip cpio 直接拼，内核按顺序解；
     与 initramfs/test/qemu_fbi.py 同一种做法）。overlay 只多出 test-hook 与测试内核的模块，不替换被测的任何文件。"""
     order = [m.strip() for m in open(os.path.join(a.modules, "order")) if m.strip()]
     mods = [m for m in order if not m.startswith(("drm", "virtio-gpu", "virtio_gpu", "virtio_dma_buf"))]
@@ -981,14 +981,14 @@ def cmd_misc(a):
     """实机 misc 向量（_a 15/1/已成功、_b 14/0、VAB 无合并、BCB 空、8 KiB 全零）改出来的变体：
       b-active   像 setActive(b) 之后、新槽还没开过机：_b 15/6 未成功，_a 降到 14、仍是已成功
       b-try3     同上但 _b 只剩 3 次（tries 扣到 0 → 第 4 次开机回落到 _a）
-      b-ok       _b 15/1/已成功、_a 14/0（= 2026-10-05 开发机的样子，E4 日志）
+      b-ok       _b 15/1/已成功、_a 14/0（= 2026-10-05 开发机的样子）
       bcb-wipe   原样 + BCB = 设置里的"清除所有数据"（boot-recovery / --wipe_data --reason=…）
       bcb-wipe-migrated  bcb-wipe + 一份已迁移的 GK3 记录（分派打开时会走到"进执行端 why=wipe"那一支）
       merging    VAB merge_status=MERGING（源槽 _a）+ _b 15/0 未成功（不可启动）、_a 14/1 已成功 → 守卫：不许回落到 _a
-      bcb-bootloader-migrated  BCB = bootonce-bootloader（adb reboot bootloader）+ 已迁移的记录（S7c：进执行端 why=bootloader）
-      bootloop   已迁移的记录、boot_streak = ok_streak = 5（已确认的 _a 连续 5 次没开机完成）、BCB 空（S7c：why=bootloop）
-      bcab-bad   原样，只是 BCAB 的 CRC 坏了（第二级按提示槽启动、不写 BCAB，规格 P11 的 last_slot）
-      both-ok    _a 15/1/已成功、_b 14/1/已成功（两槽都能启动：_a 的 boot_x 坏了时换到 _b，规格 8.7）"""
+      bcb-bootloader-migrated  BCB = bootonce-bootloader（adb reboot bootloader）+ 已迁移的记录（进执行端 why=bootloader）
+      bootloop   已迁移的记录、boot_streak = ok_streak = 5（已确认的 _a 连续 5 次没开机完成）、BCB 空（why=bootloop）
+      bcab-bad   原样，只是 BCAB 的 CRC 坏了（第二级按提示槽 —— gk3.hint 或记录里的 last_slot —— 启动、不写 BCAB）
+      both-ok    _a 15/1/已成功、_b 14/1/已成功（两槽都能启动：_a 的 boot_x 坏了时换到 _b，README §5.3）"""
     m = bytearray(open(MISC_VEC, "rb").read())
     bc = m[2048:2080]
     v = a.variant
@@ -1041,7 +1041,7 @@ def main():
     p.add_argument("--misc")
     p.add_argument("--corrupt-a", action="store_true")
     p.add_argument("--corrupt-b", action="store_true")
-    p.add_argument("--fastboot-img", help="s1：放进每个 real 版本目录的执行端 initramfs fastboot.img（S7c）")
+    p.add_argument("--fastboot-img", help="s1：放进每个 real 版本目录的执行端 initramfs fastboot.img")
     p.add_argument("--layout", choices=["s1", "legacy"], help="两级加载的 ESP 布局（esp_s1 / esp_legacy）")
     p.add_argument("--s2-dir", action="append", help="s1：版本目录 VER=real|print|return|reset|legacy|<文件>")
     p.add_argument("--current", help="s1：指针文件 EFI/gk3boot/current 的版本串")
@@ -1050,7 +1050,7 @@ def main():
     p.add_argument("--s1-oneshot", action="store_true", help="s1：测试条目排在最后，只经 LoaderEntryOneShot 进入")
     p.add_argument("--visor", help="s1：外层换成这个 Visor（visor_aa64.efi），不放 systemd-boot")
     p.add_argument("--visor-conf", default="b", choices=["a", "b"],
-                   help="s1：Visor 的 boot.conf，规格 3.1 的 (a) 有其他系统 / (b) 只有 Android")
+                   help="s1：Visor 的 boot.conf，(a) 有其他系统 / (b) 只有 Android")
     p.add_argument("--windows", action="store_true", help="s1：EFI/Microsoft/Boot/bootmgfw.efi 放假的 Windows 启动管理器")
     p.add_argument("--android-options", help="s1：gk3-android.conf 带这些 options（只给测试；条目 ID 不变）")
     p.add_argument("--legacy-efi", help="v0.3.0 发布版的 gk3boot.efi（legacy 布局、--s2-dir …=legacy）")

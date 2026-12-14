@@ -2,7 +2,7 @@
 # 执行端 initramfs 的 QEMU 离线测试（容器内；宿主上用 scripts/test-initramfs.sh）。
 #
 #   bash initramfs/test/run-tests.sh [场景…]
-#   bash initramfs/test/run-tests.sh --prep     只取内核与模块进 build/cache-fbi/（S7c 端到端借用）
+#   bash initramfs/test/run-tests.sh --prep     只取内核与模块进 build/cache-fbi/（执行端的端到端场景 exec-* 借用）
 #
 # 1. 取通用 arm64 内核 + 它的模块（Debian linux-image-*-arm64-unsigned；缓存在 build/cache-fbi/）。
 #    本机内核把 configfs / f_fs / evdev 都编进去了，Debian 的是模块 —— 测试 overlay 里带上、由 test-hook insmod。
@@ -25,7 +25,7 @@ PREP=0
 mkdir -p "$CACHE" "$W"
 
 # —— 1. 测试内核 + 模块 ——
-# 前 8 个给 S7b 的场景；nvme / virtio_net / vfat + NLS 给 S7c 的端到端（gk3boot 夹具的盘是 NVMe，宿主 fastboot 走
+# 前 8 个给本脚本的场景；nvme / virtio_net / vfat + NLS 给执行端的端到端场景 exec-*（gk3boot 测试盘是 NVMe，宿主 fastboot 走
 # TCP，守护进程同步 ESP 要挂 vfat）；efivarfs 给 exec-other-systems（/init 挂它读写外层的 BLI 变量）。
 # 带 ? 的是"有就带、没有不算错"（内建或这个内核没编）。清单变了缓存作废。
 WANT="configfs libcomposite usb_f_fs dummy_hcd evdev virtio_input virtio_blk virtio_gpu nvme virtio_net vfat ?nls_cp437 ?nls_ascii ?nls_utf8 ?nls_iso8859_1 ?efivarfs"

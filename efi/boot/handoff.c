@@ -1,4 +1,4 @@
-/* H2 交接（见 handoff.h 的出处与顺序）。 */
+/* 交接给内核（见 handoff.h 的出处与顺序）。 */
 #include "handoff.h"
 
 /* 内核载荷的 Vendor 媒体设备路径：给缓冲区镜像一个可辨认的路径（同 systemd-boot linux.c:49-68 的做法，
@@ -95,7 +95,7 @@ EFI_STATUS gk3_linux_boot(const gk3_linux *L, gk3_pre_start_fn pre_start, const 
              (unsigned long long)li->ImageSize, li->ImageCodeType, li->ImageDataType);
 
     /* 2. DTB：devicetree.c:9-21 用 EfiACPIReclaimMemory —— 内核 stub 只读它、拷一份再改；
-     *    这份页在 ExitBootServices 之后也不会被当成空闲内存先用掉。没有 DT_FIXUP 协议（§2.1 字节扫描零命中），
+     *    这份页在 ExitBootServices 之后也不会被当成空闲内存先用掉。没有 DT_FIXUP 协议（对固件做字节扫描零命中），
      *    有的话只记录不调用（devicetree.c:28-63 会调；本机没有，最小版本不做）。 */
     *stage = "dtb";
     dtb_orig = find_config_table(&gk3_guid_dtb_table);
@@ -166,7 +166,7 @@ EFI_STATUS gk3_linux_boot(const gk3_linux *L, gk3_pre_start_fn pre_start, const 
         st = EFI_LOAD_ERROR;   /* 内核返回 SUCCESS 也是失败：它本该接管 */
 
 unload:
-    /* §4.12 "StartImage 返回时撤掉 LoadFile2 和 DTB 表再走阶梯" */
+    /* StartImage 返回（或之前的步骤失败）时撤掉 LoadFile2 和 DTB 表，再把错误交还调用方 */
     if (initrd_h)
         gk3_bs->UninstallMultipleProtocolInterfaces(initrd_h, (EFI_GUID *)&gk3_guid_device_path, (void *)&initrd_dp,
                                                     (EFI_GUID *)&gk3_guid_load_file2, (void *)&g_initrd, NULL);

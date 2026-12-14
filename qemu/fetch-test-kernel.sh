@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 取一个通用 arm64 内核给 gk3boot 的 H2 交接测试用（容器内；qemu/run-boot-tests.sh 调用）。
+# 取一个通用 arm64 内核给 gk3boot 交接内核的测试用（容器内；qemu/run-boot-tests.sh 调用）。
 #
 #   bash qemu/fetch-test-kernel.sh <缓存目录>
 #

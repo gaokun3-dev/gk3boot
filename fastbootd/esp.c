@@ -1,13 +1,13 @@
 /* gk3-fastbootd：ESP（刷 boot_x 之后同步直连条目的副本）。
  *
  * 规则逐条照现有实现，改一边要改另一边：
- *   · 找 ESP（规格 8.11）：只在目标盘上找（不碰别的盘）。cmdline 有 gk3.esp=<PARTUUID>（第二级总会给：它自己是从
+ *   · 找 ESP（README §6.5）：只在目标盘上找（不碰别的盘）。cmdline 有 gk3.esp=<PARTUUID>（第二级总会给：它自己是从
  *     哪个 ESP 起的）就只认它，能挂成 vfat 即可，不看内容；否则候选 = 目标盘上类型为 EFI System 或开头是 FAT 引导
  *     扇区的分区，只读挂上看有没有第一级 EFI/gk3boot/gk3boot.efi，恰好一个才用，多个就拒绝（有歧义不猜）。
  *     不再依赖 loader/entries（新布局只有一个条目 gk3-android.conf，直连条目在迁移完成后删除）。
  *     --esp-dir（主机测试）不检查内容。
  *   · 挂载点私有（rundir/esp），不叫 /mnt/esp。
- *   · 同步只在该槽的直连条目存在时做（迁移尚未完成的旧布局，规格 P17）：loader/entries 里【直连条目】
+ *   · 同步只在该槽的直连条目存在时做（迁移尚未完成的旧布局）：loader/entries 里【直连条目】
  *     <32 位小写十六进制>-android-<x>.conf 没有 ⇒ 不同步（返回 1，调用方 INFO、不算失败）；多于一个 ⇒ 拒绝；它的
  *     linux 行必须是 /<mid>/android/slot_<x>/Image，内核就写进 /<mid>/android/slot_<x>/ —— 与
  *     gaokun3-ota-postinstall.sh 的 is_direct_entry / KPATH 两段、安装器选 machine-id 目录的规则
@@ -50,7 +50,7 @@ static void seterr(char *err, size_t n, const char *fmt, ...)
     va_end(ap);
 }
 
-/* 没给 gk3.esp 时认 ESP 的判据：有第一级 EFI/gk3boot/gk3boot.efi（规格 8.11；vfat 不分大小写） */
+/* 没给 gk3.esp 时认 ESP 的判据：有第一级 EFI/gk3boot/gk3boot.efi（vfat 不分大小写） */
 #define STAGE1_PATH "EFI/gk3boot/gk3boot.efi"
 __attribute__((unused)) static bool has_stage1(const char *root)
 {
@@ -85,7 +85,7 @@ int fb_esp_open(fb_esp *e, fb_disk *d, const fb_esp_opts *o, char *err, size_t e
 {
     memset(e, 0, sizeof(*e));
     if (o->esp_dir_override) {
-        /* 主机测试：不检查内容（规格 8.11） */
+        /* 主机测试：不检查内容 */
         snprintf(e->root, sizeof(e->root), "%s", o->esp_dir_override);
         return 0;
     }

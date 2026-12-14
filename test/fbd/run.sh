@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gk3-fastbootd 离线端到端测试（S7a）—— 在 fbd-gk3-fastbootd-test 容器里跑（--privileged：要 loop 盘和 vfat 挂载）。
+# gk3-fastbootd 离线端到端测试 —— 在 fbd-gk3-fastbootd-test 容器里跑（--privileged：要 loop 盘和 vfat 挂载）。
 # 由 scripts/test-fastbootd.sh 调；也可以在容器里手动：bash test/fbd/run.sh [组名…]
 #
 # 被测的是发布形态的静态二进制（make fastbootd-static），主机端是 Debian 包里的真 fastboot（android-platform-tools 34）；
@@ -141,7 +141,7 @@ make -s -C "$GK3" B="$W/build" CC=gcc FBD_VER="${FBD_VER:-test}" "$BIN_TARGET" f
 grep 'test_fbd' "$W/build.log"
 echo "  二进制 $(stat -c%s "$BIN") 字节；$(file -b "$BIN" | cut -d, -f1-2,4)"
 
-echo "▶ 夹具"
+echo "▶ 测试环境"
 $FX mkdisk --layout factory --out "$W/a.img" --stage "$W/a" --seed 11 >/dev/null
 $FX mkdisk --layout dual    --out "$W/d.img" --stage "$W/d" --seed 12 >/dev/null
 $FX mkdisk --layout dup     --out "$W/x.img" --stage "$W/x" --seed 13 >/dev/null
@@ -171,7 +171,7 @@ attach "$W/n.img" LN; attach "$W/e.img" LE
 echo "  loop：factory=$LA dual=$LD dup=$LX missing=$LM 两块好盘=$LB1,$LB2 克隆=$LC1,$LC2 新布局=$LN 无第一级=$LE"
 MA=$W/a/manifest.json
 MISC_A=$(part_uuid "$MA" misc)
-# gk3.dispatch=1：入口开着 BCB 分派（S7c）⇒ 重启类命令写 BCB + 冷重启；CL_OFF（不带它）测"原地"
+# gk3.dispatch=1：入口开着 BCB 分派 ⇒ 重启类命令写 BCB + 冷重启；CL_OFF（不带它）测"原地"
 CL_A="console=tty0 gk3.mode=fastboot gk3.why=bootloader gk3.slot=a gk3.bootver=gk3boot-test gk3.disk=$MISC_A gk3.dispatch=1"
 CL_OFF="console=tty0 gk3.mode=fastboot gk3.why=bootloader gk3.slot=a gk3.bootver=gk3boot-test gk3.disk=$MISC_A"
 
@@ -202,7 +202,7 @@ for kv in version:0.4 version-bootloader:gk3boot-test product:gaokun3 serialno:g
           gk3-why:bootloader gk3-disk-ok:yes; do
     check "getvar all 含 $kv" out_has "(bootloader) $kv"
 done
-check "getvar all 里没有 gk3-esp-default（不再读 loader.conf，规格 8.11）" sh -c "! grep -q 'gk3-esp-default' '$W/out'"
+check "getvar all 里没有 gk3-esp-default（不再读 loader.conf）" sh -c "! grep -q 'gk3-esp-default' '$W/out'"
 check "getvar all 的 gk3-disk 是 $LA" grep -qE "^\(bootloader\) gk3-disk:.*/$(basename "$LA")\$" "$W/out"
 check "getvar all 里没有 esp / misc / ubunturescue" sh -c "! grep -qE ':(esp|misc|ubunturescue)[:]' '$W/out'"
 fb getvar nosuchvar; check "未知变量 → FAIL Unknown variable" out_has "Unknown variable"
@@ -294,7 +294,7 @@ sums "$W/a.img" "$MA" "$W/s6.json"
 check "全部拒绝之后整盘一字节不变" same_except "$W/s5.json" "$W/s6.json" ''
 
 # ======================================================================== erase / -w
-group "erase 与 -w（§4.6.1）"
+group "erase 与 -w（userdata 头尾清零、metadata 整块清零）"
 python3 - "$W/a.img" "$MA" <<'EOF'
 import json, sys
 disk, man = sys.argv[1], json.load(open(sys.argv[2]))
@@ -349,7 +349,7 @@ $FX misc-dump "$W/a.img" "$MA" > "$W/md2"; BC2=$(sed -n 's/^bcab=//p' "$W/md2")
 EXP=$($FX bcab-set-active "$BC1" 1 0)
 check "BCAB 字节 = libboot_control SetActiveBootSlot(1, current=0) 的独立 Python 实现（$EXP）" test "$BC2" = "$EXP"
 esp_get "$W/a.img" "$MA" esp loader/loader.conf "$W/lc"
-check "loader.conf 一字节不变（set_active 不再改 default，规格 8.11）" cmp "$W/lc0" "$W/lc"
+check "loader.conf 一字节不变（set_active 不再改 default）" cmp "$W/lc0" "$W/lc"
 sums "$W/a.img" "$MA" "$W/sa1.json"
 check "set_active 只动了 misc（ESP 不碰）" same_except "$W/sa0.json" "$W/sa1.json" '^p4:misc$'
 check "current-slot 跟着变成 b（同上游 fastbootd）" test "$(getv current-slot)" = b
@@ -429,7 +429,7 @@ check "进入时 boot-recovery（adb reboot recovery）被消费" test "$($FX mi
 $FX misc "$W/a.img" "$MA" --bcb wipe
 W1=$($FX misc-dump "$W/a.img" "$MA" | sed -n 's/^bcb_sha256=//p')
 start_daemon "$CL_A" --disks="$LA" || exit 1
-check "进入时 --wipe_data 原样留给 S7b（不清、不擦）" test "$($FX misc-dump "$W/a.img" "$MA" | sed -n 's/^bcb_sha256=//p')" = "$W1"
+check "进入时 --wipe_data 原样留给 /init 的菜单（不清、不擦）" test "$($FX misc-dump "$W/a.img" "$MA" | sed -n 's/^bcb_sha256=//p')" = "$W1"
 $FX misc "$W/a.img" "$MA" --bcb none
 
 group "重启类：分派关（没有 gk3.dispatch=1）⇒ 原地，不写 BCB"
@@ -540,7 +540,7 @@ ZERO_BCB=$(head -c 2048 /dev/zero | sha256sum | cut -d' ' -f1)
 bcb_sha() { $FX misc-dump "$W/a.img" "$MA" | sed -n 's/^bcb_sha256=//p'; }
 CL_W="console=tty0 gk3.mode=fastboot gk3.why=wipe gk3.slot=a gk3.bootver=gk3boot-test gk3.disk=$MISC_A gk3.dispatch=1"
 
-group "子命令 --wipe-data：免二次确认的判据（boot-entry-design §4.4.3）"
+group "子命令 --wipe-data：免二次确认的判据"
 sums "$W/a.img" "$MA" "$W/w0.json"
 fill_ud_md
 $FX misc "$W/a.img" "$MA" --bcb wipe --rec plain --vab none
@@ -587,7 +587,7 @@ check "  BCB 清掉" test "$(bcb_sha)" = "$ZERO_BCB"
 sub "$CL_W" --confirm
 check "--confirm 不跟 --wipe-data ⇒ 用法错 2（得到 $RC）" test "$RC" = 2
 
-group "子命令 --wipe-data 的 VAB 守卫（fastboot-design §4.6.2）"
+group "子命令 --wipe-data 的 VAB 守卫（合并中 / 更新待验证时拒绝）"
 fill_ud_md
 $FX misc "$W/a.img" "$MA" --bcb wipe --rec dispatched --vab merging
 sub "$CL_W" --wipe-data
@@ -599,7 +599,7 @@ check "  GK3 记了 refused_merging（aux 3 = MERGING）" sh -c "$FX misc-dump '
 $FX misc "$W/a.img" "$MA" --bcb wipe --rec dispatched --vab merging
 sub "$CL_W" --wipe-data --confirm
 check "合并中、用户确认过也拒绝 ⇒ 4（得到 $RC）" test "$RC" = 4
-# 夹具的 VAB source_slot = 0：在 _b 上 SNAPSHOTTED 才是"更新待验证"（在源槽 _a 上视为 none，libboot_control.cpp:422-440）
+# 测试环境的 VAB source_slot = 0：在 _b 上 SNAPSHOTTED 才是"更新待验证"（在源槽 _a 上视为 none，libboot_control.cpp:422-440）
 $FX misc "$W/a.img" "$MA" --bcb wipe --rec dispatched --vab snapshotted
 sub "${CL_W/gk3.slot=a/gk3.slot=b}" --wipe-data
 check "当前槽 _b、SNAPSHOTTED ⇒ 拒绝 4（得到 $RC）" test "$RC" = 4
@@ -668,7 +668,7 @@ sums "$W/a.img" "$MA" "$W/s9.json"
 check "拒绝之后整盘不变" same_except "$W/s8.json" "$W/s9.json" ''
 stop_daemon
 
-# ======================================================================== 新布局与认 ESP（规格 8.11）
+# ======================================================================== 新布局与认 ESP
 group "新布局（ESP 上只有 gk3-android.conf，没有直连条目）"
 MN=$W/n/manifest.json
 CL_N="console=tty0 gk3.mode=fastboot gk3.why=bootloader gk3.slot=a gk3.bootver=gk3boot-test gk3.disk=$(part_uuid "$MN" misc)"
@@ -710,7 +710,7 @@ sums "$W/e.img" "$ME" "$W/e1.json"
 check "ESP 一字节不变（只动了 boot_a）" same_except "$W/e0.json" "$W/e1.json" '^p5:boot_a$'
 stop_daemon
 
-group "子命令 --loader-menu（\"Other systems\"：LoaderConfigTimeoutOneShot=menu-force，规格 8.11 / 9.1）"
+group "子命令 --loader-menu（\"Other systems\"：LoaderConfigTimeoutOneShot=menu-force）"
 EV=$W/efivars
 VARF=$EV/LoaderConfigTimeoutOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 var_is_menu_force() {   # 4 字节属性 NV|BS|RT + UTF-16LE "menu-force" + 00 00，一共 26 字节
@@ -768,7 +768,7 @@ rm -f "$VARF"
 sums "$W/a.img" "$MA" "$W/lm1.json"
 check "--loader-menu 不碰盘：整盘一字节不变" same_except "$W/lm0.json" "$W/lm1.json" ''
 
-group "子命令 --clear-oneshot（关机之前撤销预置的 LoaderEntryOneShot，规格 9.2 / P6）"
+group "子命令 --clear-oneshot（关机之前撤销预置的 LoaderEntryOneShot）"
 G4=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 ONE=$EV/LoaderEntryOneShot-$G4
 SEL=$EV/LoaderEntrySelected-$G4

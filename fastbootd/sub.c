@@ -3,9 +3,9 @@
  *   --wipe-data            恢复出厂。自己判"免二次确认"：成立就擦 → 0；不成立 → 3（/init 显示确认页）
  *   --wipe-data --confirm  用户已在确认页确认：照擦 → 0
  *   --clear-bcb            只清 BCB → 0
- *   --loader-menu          "Other systems"：写 LoaderConfigTimeoutOneShot=menu-force（规格 8.11）→ 0；写不进去 → 5；
+ *   --loader-menu          "Other systems"：写 LoaderConfigTimeoutOneShot=menu-force（README §6.3）→ 0；写不进去 → 5；
  *                          5 秒内没做完 → 被 SIGALRM 结束（142）。不碰盘（也不找目标盘）
- *   --clear-oneshot        关机之前：LoaderEntryOneShot 等于 LoaderEntrySelected 时删除（规格 9.2）→ 0；不需要删也是 0；
+ *   --clear-oneshot        关机之前：LoaderEntryOneShot 等于 LoaderEntrySelected 时删除（README §5.7）→ 0；不需要删也是 0；
  *                          读不了或删不掉 → 5；5 秒内没做完 → 142。不碰盘
  * 两种 --wipe-data 都先过守卫（合并中 / 更新待验证 → 4）；没有目标盘、读写出错 → 5。
  * stdout 只打一两行英文（/init 原样显示在界面上）；过程照常进日志（stderr → /run/gk3/fastbootd.log）。
@@ -13,12 +13,12 @@
  * 恢复出厂的语义（见 README.md）：
  *   userdata：BLKDISCARD（尽力）+ 开头 / 末尾各 1 MiB 写零，读回确认开头 4 KiB 全零；metadata：整块清零；
  *   misc 只清 BCB（0–2 KiB），而且等两块都擦完才清 —— 断电后下一次进入会重做（清零是幂等的）；
- *   不碰 super、boot_x、ESP、BCAB、VAB。Android 下次开机由 fs_mgr 按 formattable 重建（本机未实测，E10）。
- * 免二次确认（§4.4.3）：迁移标记已存在，且 gk3.why=wipe，且这份 BCB 是 wipe，且它的 SHA-1 与 gk3boot 分派时
+ *   不碰 super、boot_x、ESP、BCAB、VAB。Android 下次开机由 fs_mgr 按 formattable 重建（本机尚未实测）。
+ * 免二次确认：迁移标记已存在，且 gk3.why=wipe，且这份 BCB 是 wipe，且它的 SHA-1 与 gk3boot 分派时
  *   记进 GK3 的摘要一致、记录的 why 也是 wipe —— 标记之后出现的 BCB 只可能是 Android 写的。
- * 守卫（fastboot-design §4.6.2）：VAB 合并中（MERGING）或更新已装、待验证（SNAPSHOTTED，有效值，当前槽 ≠ 源槽）⇒ 拒绝。
- *   设计稿对 SNAPSHOTTED 的目标做法是"目标槽设为不可启动、切回源槽、再擦"，要先核实 libsnapshot 的源槽 /
- *   forward-merge 取法（§4.6.2 写明"核实之前：拒绝"）—— 这一版按"核实之前"做。
+ * 守卫：VAB 合并中（MERGING）或更新已装、待验证（SNAPSHOTTED，有效值，当前槽 ≠ 源槽）⇒ 拒绝。
+ *   SNAPSHOTTED 时也可以"目标槽设为不可启动、切回源槽、再擦"，但要先核实 libsnapshot 的源槽 /
+ *   forward-merge 取法；核实之前一律拒绝。
  *   拒绝时【不保留】延期执行的清除请求：BCB 里的 wipe / prompt_wipe 清掉，GK3 记一条 refused_merging（aux = VAB 状态），
  *   Android 开机后由 boot_control HAL 发通知（Gk3Boot.cpp 认这个事件）。屏幕上 /init 显示 stdout 的那句。 */
 #define _GNU_SOURCE
@@ -186,7 +186,7 @@ int fb_sub_loader_menu(const char *efivars)
 }
 
 /* 关机之前（/init 的菜单关机、fastboot 关机、空闲关机）：第二级交给执行端之前把 LoaderEntryOneShot 预置成外层这次开机的
- * LoaderEntrySelected（P6），从执行端重启才会回到同一个条目。关机时它若还在，下一次按电源键外层就直接启动这个条目，
+ * LoaderEntrySelected（README §5.7），从执行端重启才会回到同一个条目。关机时它若还在，下一次按电源键外层就直接启动这个条目，
  * 而不是它的默认项。两者的数据（UTF-16LE）逐字节相同才删，否则是别人写的，不动。与 HAL 不同：HAL 在开机完成时删
  * （device boot_control/Bli.cpp 的 BliDropOneShotIfSelf），下一次重启仍须交给 gk3boot（BCB 待执行、新槽验证中等）
  * 时保留；这里不看 BCB 与槽的状态。stdout 只打一行（/init 只记进日志）。 */

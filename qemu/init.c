@@ -1,7 +1,7 @@
 /*
- * QEMU 夹具专用：测试 initramfs 的 /init（静态、无 libc，aarch64 Linux 系统调用直调）。
+ * QEMU 测试专用：测试 initramfs 的 /init（静态、无 libc，aarch64 Linux 系统调用直调）。
  *
- * gk3boot 的 H2 交接（efi/boot/handoff.c）把一个通用 arm64 内核（Debian）+ 这份 initramfs
+ * gk3boot 的交接（efi/boot/handoff.c）把一个通用 arm64 内核（Debian）+ 这份 initramfs
  * + 带标记属性的 dtb 交给内核 EFI stub。/init 一跑起来就说明 initrd（LoadFile2）通了；它再把三样东西打到串口：
  *   - /proc/cmdline                       → LoadOptions（UCS-2 cmdline）通了
  *   - /sys/firmware/devicetree/base/gk3,fixture-marker

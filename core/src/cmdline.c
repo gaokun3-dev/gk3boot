@@ -1,4 +1,4 @@
-/* libgk3core：内核 cmdline 拼装（§4.3.1 Android 交接、§4.4.1 执行端）。
+/* libgk3core：内核 cmdline 拼装（Android 交接与执行端，README §5.4）。
  *
  * 分词按内核 next_arg() 的规则：空白分隔，双引号里的空白不算。重拼时 token 之间一律单个空格。 */
 #include "gk3core.h"

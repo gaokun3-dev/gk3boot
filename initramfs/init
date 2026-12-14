@@ -108,7 +108,7 @@ log "start: mode=$MODE why=$WHY slot=$SLOT bootver=$BOOTVER disk=$DISK"
 
 # ------------------------------------------------------------------ 外层的 BLI 变量（efivarfs）
 
-# 规格 8.11："Other systems"要写外层（systemd-boot / Visor）的 Boot Loader Interface 变量。挂载在测试钩子之后（测试内核的
+# "Other systems"（README §6.3）要写外层（systemd-boot / Visor）的 Boot Loader Interface 变量。挂载在测试钩子之后（测试内核的
 # efivarfs 可能是模块，由钩子加载）。uefisecapp 可能晚于这里才注册（挂载返回 EOPNOTSUPP）：每 100 ms 重试，最多 5 秒；
 # 仍失败只记日志，菜单里不出现 "Other systems"。挂载点由内核在 EFI 启动时创建，它不在 = 不是 EFI 启动（QEMU 直接引导
 # 内核的测试），不等。
@@ -401,7 +401,7 @@ do_poweroff() {
     log "poweroff: $1"
     screen_msg "Powering off" "$1"
     fbd_stop
-    # 第二级交给执行端之前把 LoaderEntryOneShot 预置成这个条目（P6），从这里重启才回到它；关机时撤销，否则下一次按
+    # 第二级交给执行端之前把 LoaderEntryOneShot 预置成这个条目（README §5.7），从这里重启才回到它；关机时撤销，否则下一次按
     # 电源键外层直接启动这个条目，而不是它的默认项。只在 OneShot 等于 LoaderEntrySelected 时删（不看 BCB 与槽的状态，
     # 规则与 HAL 不同，见 gk3-fastbootd 的 sub.c）；失败只记日志，照常关机
     if [ "$EFIVARS_OK" != 1 ]; then
@@ -676,7 +676,7 @@ do_wipe_confirmed() {
     fi
 }
 
-# "Other systems"（规格 8.11）：gk3-fastbootd --loader-menu 写 LoaderConfigTimeoutOneShot=menu-force（读回）后重启，外层
+# "Other systems"（README §6.3）：gk3-fastbootd --loader-menu 写 LoaderConfigTimeoutOneShot=menu-force（读回）后重启，外层
 # 下次开机显示菜单、不倒计时。写不进去时留在主菜单，显示原因，守护进程重新起来。
 do_other_systems() {
     screen_msg "Other systems" "Setting the boot manager variable..."

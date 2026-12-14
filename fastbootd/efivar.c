@@ -1,8 +1,8 @@
-/* gk3-fastbootd：Boot Loader Interface 变量（efivarfs）的读写，"Other systems"与关机时撤销预置的 OneShot 用（规格 8.11、9.1、9.2）。
+/* gk3-fastbootd：Boot Loader Interface 变量（efivarfs）的读写，"Other systems"与关机时撤销预置的 OneShot 用（README §6.3、§5.7）。
  *
  * 文件 <目录>/<名字>-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f（厂商 GUID 同 systemd-boot 与 Visor），内容 = 4 字节小端属性
  * + 数据；字符串数据为 UTF-16LE、以 00 00 结尾。我们写的变量一律 NV|BS|RT（0x7）。
- * 写法照规格 9.1（与 boot_control HAL 的 EfiVars::Write 同一套）：
+ * 写法与 boot_control HAL 的 EfiVars::Write 同一套：
  *   1. 文件已存在：open(O_RDONLY)、FS_IOC_GETFLAGS，带 immutable 时清掉再 FS_IOC_SETFLAGS（LOADER GUID 的变量不在内核的
  *      可删除名单里，新建与已有的文件都带 S_IMMUTABLE；清它要 CAP_LINUX_IMMUTABLE）；
  *   2. open(O_WRONLY|O_CREAT|O_CLOEXEC, 0644)，一次 write() 写入"属性 + 数据"全部字节，返回值必须等于总长

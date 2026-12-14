@@ -85,7 +85,7 @@ fb_transport *fb_usb_new(const char *udc, bool setup_gadget, const char *ffs_dir
 
 /* ------------------------------------------------------------------ 盘与白名单（disk.c） */
 
-/* 对外暴露（getvar / flash / erase 认得的）只有前 5 个；misc 只供内部按偏移读写（fastboot-design §4.4-2）。 */
+/* 对外暴露（getvar / flash / erase 认得的）只有前 5 个；misc 只供内部按偏移读写。 */
 enum { FB_P_BOOT_A = 0, FB_P_BOOT_B, FB_P_SUPER, FB_P_USERDATA, FB_P_METADATA, FB_P_MISC, FB_P_N };
 #define FB_P_EXPOSED 5
 
@@ -120,7 +120,7 @@ extern const char *const fb_part_names[FB_P_N];
 typedef struct {
     const char *disk_override;      /* --disk：直接指定整盘节点或镜像文件（测试 / 开发） */
     const char *disks_filter;       /* --disks：扫描时只看这些（逗号分隔的 /dev/xxx；测试隔离用） */
-    const char *want_misc_uuid;     /* gk3.disk = misc 的 PARTUUID（boot-entry-design §4.4.1） */
+    const char *want_misc_uuid;     /* gk3.disk = misc 的 PARTUUID（gk3boot 传） */
     const char *rundir;             /* 私有目录：mknod 出来的节点、ESP 挂载点 */
 } fb_disk_opts;
 
@@ -193,7 +193,7 @@ void fb_sha256(const void *data, size_t len, uint8_t out[32]);
 
 typedef struct {
     const char *esp_dir_override;   /* --esp-dir：测试时直接用一个已有目录当 ESP 根（不挂载） */
-    const char *want_esp_uuid;      /* gk3.esp = ESP 的 PARTUUID（gk3boot 自己从哪个 ESP 起的，S7c 传） */
+    const char *want_esp_uuid;      /* gk3.esp = ESP 的 PARTUUID（gk3boot 自己从哪个 ESP 起的，gk3boot 传） */
     const char *rundir;
 } fb_esp_opts;
 
@@ -207,7 +207,7 @@ typedef struct {
 /* 找到并挂上（rw）ESP。err 写原因。 */
 int fb_esp_open(fb_esp *e, fb_disk *d, const fb_esp_opts *o, char *err, size_t err_len);
 void fb_esp_close(fb_esp *e);
-/* 刷 boot_x 之后：该槽有直连条目（迁移尚未完成的旧布局，规格 P17）时把 kernel / ramdisk / dtb / cmdline.txt 写进
+/* 刷 boot_x 之后：该槽有直连条目（迁移尚未完成的旧布局）时把 kernel / ramdisk / dtb / cmdline.txt 写进
  * 它指向的 slot_x/、同步条目 options。img 是完整 boot.img（已通过 SHA1(id) 校验）。info 回调把进度 / 结果发给主机。
  * 返回 0 = 同步好了；1 = 这一槽没有直连条目，什么都没写；-1 = 失败（err 写原因）。 */
 int fb_esp_sync_slot(fb_esp *e, unsigned slot, const uint8_t *img, size_t img_len, const gk3_bootimg *b,
@@ -222,7 +222,7 @@ typedef struct {
     const char *status_file;        /* 状态文件（fb_status）；NULL = 不写 */
     fb_disk_opts dopt;
     fb_esp_opts eopt;
-    /* 来自 cmdline（boot-entry-design §4.4.1） */
+    /* 来自 cmdline（gk3boot 的 gk3_cmdline_fastboot 拼，README §5.4） */
     char why[32];
     int slot_hint;                  /* gk3.slot；-1 = 没给 */
     char bootver[64];
@@ -268,14 +268,14 @@ extern fb_reboot_kind fb_pending_reboot;
 /* 会话收尾后执行重启类意图：sync → 退出进程（退出码见上）；--test-reboot 时只记意图、返回。 */
 void fb_do_reboot(fb_reboot_kind k);
 int fb_reboot_exit_code(fb_reboot_kind k);
-/* 进入时处理 BCB（gk3.why）：bootloader / fastboot / recovery 类清掉，wipe 类原样留给 S7b。 */
+/* 进入时处理 BCB（gk3.why）：bootloader / fastboot / recovery 类清掉，wipe 类原样留给 /init 的菜单。 */
 void fb_entry(void);
 /* 当前 VAB 有效状态（gk3_vab_effective，按 cur_slot） */
 uint8_t fb_vab_status(void);
 /* BCAB 读出（32 字节）；返回 gk3_bcab_validate 的结果 */
 gk3_err fb_bcab_read(uint8_t bc[32]);
 const char *fb_merge_name(uint8_t st);
-/* 擦 userdata 或 metadata（§4.6.1 第 2、3 步；erase 命令与 --wipe-data 共用）。失败时已 fb_fail。返回 0 成功。 */
+/* 擦 userdata 或 metadata（erase 命令与 --wipe-data 共用）。失败时已 fb_fail。返回 0 成功。 */
 int fb_erase_part(fb_ctx *c, int pi);
 
 /* 没有传输的"本地"回应上下文：子命令复用命令实现时用，INFO / OKAY / FAIL 只进日志（stderr），最后一条 FAIL 的
@@ -286,16 +286,16 @@ const char *fb_ctx_last_fail(fb_ctx *c);
 /* 子命令（sub.c）：/init 在停掉常驻实例之后调（同一块盘只有一个写者）。返回退出码。 */
 int fb_sub_wipe(bool confirm);
 int fb_sub_clear_bcb(void);
-/* --loader-menu：LoaderConfigTimeoutOneShot=menu-force（"Other systems"，规格 8.11）。efivars = efivarfs 的目录 */
+/* --loader-menu：LoaderConfigTimeoutOneShot=menu-force（"Other systems"，README §6.3）。efivars = efivarfs 的目录 */
 int fb_sub_loader_menu(const char *efivars);
-/* --clear-oneshot：关机之前，LoaderEntryOneShot 等于 LoaderEntrySelected 时删除它（规格 9.2；不看 BCB 与槽的状态，
- * 规则与 HAL 不同，见 sub.c）。第二级交给执行端之前预置了它（P6），不删的话下一次开机直接进这个条目，而不是外层的
+/* --clear-oneshot：关机之前，LoaderEntryOneShot 等于 LoaderEntrySelected 时删除它（README §5.7；不看 BCB 与槽的状态，
+ * 规则与 HAL 不同，见 sub.c）。第二级交给执行端之前预置了它，不删的话下一次开机直接进这个条目，而不是外层的
  * 默认项 */
 int fb_sub_clear_oneshot(const char *efivars);
 
 /* ------------------------------------------------------------------ BLI 变量（efivar.c） */
 
-/* 写字符串变量 <efivars>/<name>-<LOADER GUID>：属性 NV|BS|RT，UTF-16LE + 结尾 NUL，规格 9.1 的写法（清 immutable、
+/* 写字符串变量 <efivars>/<name>-<LOADER GUID>：属性 NV|BS|RT，UTF-16LE + 结尾 NUL，写法同 HAL（清 immutable、
  * 一次 write、读回比对、设回 immutable）。返回 0 成功；-1 失败（err 写原因）。 */
 int fb_efivar_set_str(const char *dir, const char *name, const char *val, char *err, size_t err_len);
 /* 读变量的数据（去掉 4 字节属性，原样的 UTF-16LE 字节）到 data（cap 字节）。返回 1 = 读到（*len = 字节数）；0 = 不存在；

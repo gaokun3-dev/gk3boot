@@ -1,16 +1,16 @@
-/* gk3-misc：libgk3core 的 CLI（设计稿 §4.1）。
+/* gk3-misc：libgk3core 的 CLI。
  *
  *   gk3-misc dump    <misc 镜像（≥64 KiB，dd if=/dev/block/by-name/misc bs=4096 count=16）>
  *   gk3-misc select  <misc 镜像> [hint a|b]     入口在这份 misc 上会怎么选（只算，不写）
  *   gk3-misc gpt     <盘头镜像（LBA 0–33）> [块大小]
  *   gk3-misc bootimg <boot.img>                 解析头、复算 SHA1(id)、打印 cmdline
  *
- * S10（安装器）：
+ * 安装器：
  *   gk3-misc init <misc 分区或镜像> [--slot a|b] [--s2ver <版本串>]
- *     安装器清零 misc 之后写的就是这个状态（安装器用 libgk3core 的 gk3_misc_build_install；设计稿 §4.7 "misc"）。只写三处、其余字节不碰：
+ *     安装器清零 misc 之后写的就是这个状态（安装器用 libgk3core 的 gk3_misc_build_install）。只写三处、其余字节不碰：
  *       0      BCB 2048 字节清零（迁移标记的前提：标记的意思是"这之前的 BCB 都已清掉"）
  *       2048   bootloader_control = gk3_bcab_init_install：目标槽 priority 15 / tries 6 / 未成功，另一槽 0 / 0
- *              （新装机器的另一槽没有 system，LP 里那一槽是陈旧元数据 —— C′ §2.6）
+ *              （新装机器的另一槽没有 system，LP 里那一槽是陈旧元数据）
  *       8192   GK3 记录 v1：gk3_rec_init + gk3_rec_migrate(全零 BCB, GK3_DISPATCH_VER)（= 入口首跑迁移在空 BCB 上做的那一步，
  *              事件环里一条 migrated）；--s2ver 时再写第二级版本块：cur_ver = 安装器装入的 EFI/gk3boot/<版本串>/，
  *              没有试启动（trial_slot 0xFF）。
@@ -212,7 +212,7 @@ static int bootimg(const unsigned char *d, size_t n)
     return e ? 1 : 0;
 }
 
-/* S10：安装器初始化 misc（文件头的说明）。不走 slurp：目标多半是块设备，只读写前 64 KiB。 */
+/* 安装器初始化 misc（文件头的说明）。不走 slurp：目标多半是块设备，只读写前 64 KiB。 */
 static int full_pwrite(int fd, const void *b, size_t n, off_t off)
 {
     const unsigned char *p = b;

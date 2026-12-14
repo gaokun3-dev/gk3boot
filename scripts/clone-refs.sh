@@ -84,7 +84,7 @@ echo "$REPOS" | while IFS='|' read -r dir url branch commit sparse; do
                git -C "$dir" -c advice.detachedHead=false checkout -q "$commit"; then
                 :
             else
-                echo "WARN   $dir 取不到 $commit，留在 $have —— 设计稿里的行号可能对不上"
+                echo "WARN   $dir 取不到 $commit，留在 $have —— 源码注释里引用的行号可能对不上"
             fi
         fi
         have=$(git -C "$dir" rev-parse HEAD)

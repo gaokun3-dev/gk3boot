@@ -1,5 +1,5 @@
 /*
- * gk3probe 内嵌的极小测试 PE（设计稿 §6 E3 的"缓冲区 LoadImage 一个测试 PE 并 StartImage"，E4 的前置）。
+ * gk3probe 内嵌的极小测试 PE：检验从内存缓冲区 LoadImage 一个 PE 并 StartImage 能否走通（gk3boot 从内存交接内核的前提）。
  *
  * 只做三件事：从自己的 LoadedImage->LoadOptions 找到父进程给的 gk3_child_ctx（child_abi.h），
  * 往里写一行标记、回填自己看到的 ImageBase / ImageSize / ParentHandle，然后返回 EFI_SUCCESS。

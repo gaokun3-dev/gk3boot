@@ -10,7 +10,7 @@
  *   gk3-fbi font <PSF2> <tty>    给这个 VT 装控制台字体（Terminus 32x16）与它的 Unicode 映射。
  *   gk3-fbi status <PARTUUID>    英文状态（给 tty1 的界面直接打印）：目标盘、六个名字是否唯一、
  *                                BCB、两个槽、VAB 合并状态、GK3 记录。
- *   gk3-fbi bli [<目录>]         外层的 Boot Loader Interface 变量（规格 8.11，只读）：打印一行
+ *   gk3-fbi bli [<目录>]         外层的 Boot Loader Interface 变量（README §6.3，只读）：打印一行
  *                                "features=0x<十六进制> selected=<条目 ID>"（LoaderFeatures、LoaderEntrySelected；
  *                                没有的变量打 0 / 空）。efivarfs 没挂上（缺省目录 /sys/firmware/efi/efivars 不是
  *                                efivarfs）或目录打不开 → 退出码 1。给目录时（主机测试）不查文件系统类型。
@@ -324,7 +324,7 @@ static int part_node(const char *disk, uint32_t index, char *out, size_t n)
     return -1;
 }
 
-/* 返回命中次数（>1 = 不唯一，不能用：设计稿 §4.4.1 "仍要校验唯一性"） */
+/* 返回命中次数（>1 = 不唯一，不能用：按 PARTUUID 找到的分区仍要校验唯一性） */
 static int find_partuuid(const char *uuid, struct hit *h)
 {
     static const char *const six[] = {"misc", "boot_a", "boot_b", "super", "userdata", "metadata"};

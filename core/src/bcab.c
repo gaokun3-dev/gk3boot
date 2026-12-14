@@ -5,7 +5,7 @@
  * 位号取 GBL libgbl/src/slots/android.rs:77-87（每槽 u16）与 :146-153（控制位 u16，跨字节 9–10），
  * 并用实机 misc（CRC 67 dd c3 20）和 test_upstream.cpp（编译真正的 libboot_control.cpp）逐字节对拍。
  *
- * 写的语义一律照 libboot_control.cpp（§2.3、E-K4），不照 GBL（GBL 的 set_active 写 7/7/6，§8.2 #11）。 */
+ * 写的语义一律照 libboot_control.cpp，不照 GBL（GBL 的 set_active 写 7/7/6）。 */
 #include "gk3core.h"
 
 #define OFF_MAGIC 4
@@ -172,7 +172,7 @@ void gk3_select_slot(uint8_t bc[32], unsigned hint, uint8_t merge_status, gk3_se
 
     gk3_memset(out, 0, sizeof(*out));
     out->bcab_err = gk3_bcab_validate(bc);
-    if (out->bcab_err) {                                 /* §4.3.2-1：坏了不写，按 hint 启动 */
+    if (out->bcab_err) {                                 /* 坏了不写，按 hint 启动 */
         out->kind = GK3_SEL_BCAB_INVALID;
         out->slot = out->active = hint & 1;
         return;
@@ -190,12 +190,12 @@ void gk3_select_slot(uint8_t bc[32], unsigned hint, uint8_t merge_status, gk3_se
             best = i;
     }
     if (merge_status == GK3_MERGE_MERGING && !gk3_slot_bootable(&s[active])) {
-        out->kind = GK3_SEL_MERGING;                     /* §4.3.2-4：合并中不换槽 */
+        out->kind = GK3_SEL_MERGING;                     /* 合并中不换槽 */
         out->slot = active;
         return;
     }
     if (best < 0) {
-        out->kind = GK3_SEL_NOSLOT;                      /* §4.3.2-5：不猜 */
+        out->kind = GK3_SEL_NOSLOT;                      /* 不猜 */
         out->slot = active;
         return;
     }

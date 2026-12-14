@@ -13,7 +13,7 @@ typedef struct {
 } gk3_glyph;
 #include "font_gen.h"
 
-/* —— 菜单文字（mkfont.py 从这里的字符串里挑字形；规格 8.3、8.5、8.6 的建议文字，待用户上机确认）—— */
+/* —— 菜单文字（mkfont.py 从这里的字符串里挑字形）—— */
 static const char *const kLabel[GK3_PICK_COUNT][2] = {
     [GK3_PICK_ANDROID] = {"启动 Android", "Start Android"},
     [GK3_PICK_RECOVERY] = {"恢复模式", "Recovery"},

@@ -17,7 +17,7 @@ B        := $(GK3)/build/efi
 VERSION  ?= dev
 BOOT_VERSION ?= dev
 # gk3boot 的 BCB 分派开关缺省值（条目 options 里的 gk3.dispatch=0|1 优先）。执行端与迁移早已同版发布，单一条目
-# gk3-android.conf 不带 options，所以缺省开（规格 8.1）；改了要连同版本串一起变（.version 只跟 BOOT_VERSION，
+# gk3-android.conf 不带 options，所以缺省开；改了要连同版本串一起变（.version 只跟 BOOT_VERSION，
 # 这里改了请先 make clean）
 DISPATCH_DEFAULT ?= 1
 EFIINC   ?= /usr/include/efi
@@ -47,7 +47,7 @@ LIB_OBJ  := $(B)/lib/gk3efi.o
 BOOTLIB_OBJ := $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(B)/lib/gk3keys.o $(B)/lib/gk3ecwdt.o
 LIB_HDR  := $(wildcard $(GK3)/efi/lib/*.h)
 
-# QEMU 测试用的假内核与假第二级总是有；探针（S4）、入口（S5）、第一级的源码在才编
+# QEMU 测试用的假内核与假第二级总是有；探针、第二级、第一级的源码在才编
 PROGS    := $(B)/gk3-fake-android.efi $(B)/gk3-fake-windows.efi \
             $(B)/gk3-fake-s2-print.efi $(B)/gk3-fake-s2-return.efi $(B)/gk3-fake-s2-reset.efi
 ifneq ($(wildcard $(GK3)/efi/probe/gk3probe.c),)

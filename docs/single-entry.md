@@ -6,7 +6,7 @@
 
 本方案以"只保留一个 Android 启动入口"为主线，重新划分 systemd-boot 与 gk3boot 的职责，并一并收口第三方 Recovery、救援系统、开机菜单、开机画面衔接和 gk3boot 自身的更新。第 8 节是 2026-12-05 至 12-09 前置探针与菜单第一版的实测结果。
 
-两条硬要求（用户 12-09）：**UI 要自明其意；绝不为菜单拖慢启动**——不按键时开机路径上不加任何等待。
+两条硬要求：**UI 要自明其意；绝不为菜单拖慢启动**——不按键时开机路径上不加任何等待。
 
 ## 1. 现状与问题（12-09 时，历史）
 
@@ -40,7 +40,7 @@ UEFI ──► systemd-boot（timeout menu-disabled：不读按键，直接启�
 
 **保留 systemd-boot，但不再让它做选择。** 固件只认 `EFI/BOOT/BOOTAA64.EFI`，systemd-boot 留着当启动器和"更多启动项"菜单。`menu-hidden` 不行：它在启动时读 100 ms 按键，开机时按住的音量键会在这里被读走、弹出 systemd-boot 自己的菜单（第 8 节 ⑥）；`menu-disabled` 不读按键（`refs/systemd-v257/src/boot/boot.c:2923-2925`），而入口返回后照样显示菜单（`:2974-2975`），"更多启动项"不受影响。
 
-**Windows 由 gk3boot 直接链式加载。** 用户装我们的系统的前提就是关掉 BitLocker（用户 12-09 定），启动链度量变了也无妨。这样默认 Windows 的用户也经 gk3boot，按住音量键同样能进菜单，而且不用为"转去 Windows"多走一次固件自检。默认系统因此要从 `LoaderEntryDefault`（systemd-boot 自己会读、会直接启动 Windows）挪进 GK3 记录，由 gk3boot 读；Android 里"重启到 Windows"同样改成写 GK3 记录的 `next=windows`、由 gk3boot 链式加载。本机固件拉得起 bootmgfw 已实测（第 8 节 ⑧）。
+**Windows 由 gk3boot 直接链式加载。** 用户装我们的系统的前提就是关掉 BitLocker，启动链度量变了也无妨。这样默认 Windows 的用户也经 gk3boot，按住音量键同样能进菜单，而且不用为"转去 Windows"多走一次固件自检。默认系统因此要从 `LoaderEntryDefault`（systemd-boot 自己会读、会直接启动 Windows）挪进 GK3 记录，由 gk3boot 读；Android 里"重启到 Windows"同样改成写 GK3 记录的 `next=windows`、由 gk3boot 链式加载。本机固件拉得起 bootmgfw 已实测（第 8 节 ⑧）。
 
 "更多启动项"走现有的 `next=sdboot-menu` 路径，返回 `EFI_SUCCESS`，systemd-boot 停在不倒计时的菜单上。
 
@@ -153,7 +153,7 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 
 **未查清**：之后每次开机都进这个报错页、回不了 Android，删掉 `bootmgfw.efi` 才恢复。
 
-12-09 排除了固件：BIOS 2.16 全部模块里只有 HwBcdOneKey 含 `\EFI\Microsoft` 路径。它在 ReadyToBoot 时把 `gBS->StartImage` 换成自己的函数（`0x28dc` 写 BootServices+0xD0，替换函数 `0x26d4`），只在被启动的镜像是 `bootmgfw.efi` 或 `\EFI\Boot\bootaa64.efi`（`0x1968`）且 BCD 检查不过时改去 WINPE 卷（`0x2094` → `0x2394`），其余一律调原来的 `StartImage`，不会自己去拉 bootmgfw。QcomBds 里没有 bootmgfw 字符串。开发机 NVRAM 里唯一的 `Boot0000`（"Windows Boot Manager(PCIe-8 SSD 512GB)"）实读只到 `HD(1, GPT, 825eaf3a-…, 0x800, 0x96000)`，即 ESP，没有文件节点，启动它时 QcomBds 补上 `\EFI\BOOT\BOOTAA64.EFI`（boot-entry-design F5）。所以那次循环只能是 systemd-boot 自己选了 `auto-windows`：要么是某个 `LoaderEntry*` 变量，要么是 gk3boot 的双系统逻辑在 bootmgfw 出现后生效（写 OneShot、或"默认 Windows"时关机后转去 Windows）。具体是哪一条还没实测。
+12-09 排除了固件：BIOS 2.16 全部模块里只有 HwBcdOneKey 含 `\EFI\Microsoft` 路径。它在 ReadyToBoot 时把 `gBS->StartImage` 换成自己的函数（`0x28dc` 写 BootServices+0xD0，替换函数 `0x26d4`），只在被启动的镜像是 `bootmgfw.efi` 或 `\EFI\Boot\bootaa64.efi`（`0x1968`）且 BCD 检查不过时改去 WINPE 卷（`0x2094` → `0x2394`），其余一律调原来的 `StartImage`，不会自己去拉 bootmgfw。QcomBds 里没有 bootmgfw 字符串。开发机 NVRAM 里唯一的 `Boot0000`（"Windows Boot Manager(PCIe-8 SSD 512GB)"）实读只到 `HD(1, GPT, 825eaf3a-…, 0x800, 0x96000)`，即 ESP，没有文件节点，启动它时 QcomBds 补上 `\EFI\BOOT\BOOTAA64.EFI`。所以那次循环只能是 systemd-boot 自己选了 `auto-windows`：要么是某个 `LoaderEntry*` 变量，要么是 gk3boot 的双系统逻辑在 bootmgfw 出现后生效（写 OneShot、或"默认 Windows"时关机后转去 Windows）。具体是哪一条还没实测。
 
 ### ⑨ Visor 作外层引导器的试用（12-09）
 
