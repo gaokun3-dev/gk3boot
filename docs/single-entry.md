@@ -157,7 +157,7 @@ ACPI 里有 BGRT（`status=0x1`，`type=0`）：Logo 是 768×321、24 位的 BM
 
 ### ⑨ Visor 作外层引导器的试用（12-09）
 
-协作者提议让 gk3boot 只启动 Android、选系统交给外层的 [Visor](https://github.com/IO-ZetZor/Visor-BootManager)。原版（ed4ddb9）在本机画面正常，但音量键、电源键、触摸都不能用：它的横排布局用左右键换条目，上下键只在条目行和电源图标行之间切焦点；电源键报的 `0x0102` 不当确认；触摸不调华为的启动协议。给它打的补丁在 org fork 的 [`gaokun3-keys` 分支](https://github.com/gaokun3-dev/Visor-BootManager/tree/gaokun3-keys)：
+协作者提议让 gk3boot 只启动 Android、选系统交给外层的 [Visor](https://github.com/IO-ZetZor/Visor-BootManager)。原版（ed4ddb9）在本机画面正常，但音量键、电源键、触摸都不能用：它的横排布局用左右键换条目，上下键只在条目行和电源图标行之间切焦点；电源键报的 `0x0102` 不当确认；触摸不调华为的启动协议。给它打的补丁在 org fork 的 [`gaokun3` 分支](https://github.com/gaokun3-dev/Visor-BootManager/tree/gaokun3)：
 
 - `autoboot` 时先读 PMIC 电平（与 ⑤ 同一套），按住任一音量键就显示菜单；
 - `0x0102` 当回车；上下键在全部条目和电源动作之间环形移动；
