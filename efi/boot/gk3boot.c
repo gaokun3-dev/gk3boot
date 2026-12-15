@@ -196,6 +196,7 @@ static void pre_start(void)
 
 static void __attribute__((noreturn)) failopen_menu(const char *why);    /* main 之前 */
 static void preset_oneshot(const char *before);                          /* 交接一节 */
+static void adopt_s1_oneshot(void);                                      /* 同上 */
 
 /* Android 确实无法启动时（README §5.6；可恢复的处理 —— 换槽、进执行端 —— 都已做过）：记日志并写入 ESP；然后显示
  * fail-open 菜单（上方是原因，下方是当时可用的项），由用户选择。
@@ -300,6 +301,11 @@ static void step_header(void)
     if (self_li->LoadOptions && self_li->LoadOptionsSize >= 2)
         gk3_ucs2_to_ascii(self_li->LoadOptions, self_li->LoadOptionsSize / 2, opts, sizeof(opts));
     gk3_logf("load_options: \"%s\"\n", opts);
+    /* 第一级交来的键先读、它预置的 OneShot 先接手（README §5.7）：下面任何一个选项不合法都会 fail-open，第一级对同一个
+     * 不合法的值按没给处理、照常扣了 tries、预置了 OneShot；不先接手的话，在 fail-open 菜单里关机时撤销不了它 */
+    parse_s1(opts);
+    if (s1.via && s1.i.tried)
+        adopt_s1_oneshot();
 
     if (opt_get(opts, "gk3.hint=", v, sizeof(v)) && (opt.hint = slot_letter(v)) < 0)
         fail_open("options", "gk3.hint=%s is not a|b", v);
@@ -369,7 +375,6 @@ static void step_header(void)
         if (opt.force_slot >= 0)
             notable("gk3.slot=%c forces the slot in action mode: no tries are written for it", 'a' + opt.force_slot);
     }
-    parse_s1(opts);
 }
 
 /* ------------------------------------------------------------------ 0'. 整机序列号
@@ -1741,7 +1746,8 @@ static void preset_oneshot(const char *before)
 }
 
 /* 第一级扣了 tries 时已把 LoaderEntryOneShot 预置成 LoaderEntrySelected（gk3.s1tried=1）：值还是它就记进 g_oneshot，
- * 在 gk3boot 的菜单或 fail-open 菜单里关机时照样撤销，之后的 preset_oneshot 也不再重写 */
+ * 在 gk3boot 的菜单或 fail-open 菜单里关机时照样撤销，之后的 preset_oneshot 也不再重写。step_header 在检查其他选项
+ * 之前调用：选项不合法而 fail-open 时也撤销得了 */
 static void adopt_s1_oneshot(void)
 {
     static char sel[96], cur[96];
@@ -1934,8 +1940,6 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     gk3_log_init(LOG_CAP);
     gk3_lg.screen = false;      /* 模式定下来之前先不上屏幕（动作模式整个正常路径都不上） */
     step_header();
-    if (!opt.observe && s1.via && s1.i.tried)
-        adopt_s1_oneshot();     /* README §5.7：第一级已预置；这里只记下，关机时好撤销 */
     if (!opt.observe)           /* 观察模式在屏幕上打诊断文字，不画 */
         gk3_logo_draw("at start");  /* 外层的菜单或文字换回固件的开机 Logo，一直留到 Android 的开机动画 */
     g_menu = menu_wanted();     /* step_header 之后、step_serial 之前 */

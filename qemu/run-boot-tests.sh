@@ -129,6 +129,8 @@
 #                       → 冷复位 → systemd-boot 停在菜单上；记录不变
 #   s1-longopts         _b 15/6 未成功、条目的 options 900 多个字符，交给第二级的 LoadOptions 放不下：与槽无关，第一级不标
 #                       任何一槽、还回为 _b 扣的那一次、撤销 OneShot，走终止路径；misc 逐字节不变
+#   s1-badopt           _b 15/6 未成功、条目带不合法的 gk3.observe=2 → 第一级按没给处理、扣 tries、预置 OneShot → 第二级在检查
+#                       选项之前接手这份 OneShot → fail-open → 串口按键选关机 → 关机之前撤销它（README §5.7）
 #   s1-refund-recovery  _b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot → 第二级交给 recovery
 #                       之前把这一次还回去（README §5.5）：BCAB 回到 15/6，misc 逐字节不变，OneShot 照常留给 recovery
 #   s1-refund-poweroff  _b 15/6 未成功，menupick=poweroff → 第一级扣到 5 → 第二级还回这一次、撤销第一级预置的 OneShot 后
@@ -164,7 +166,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fastboot-none menu-fox menu-fox-absent failopen-menu
           failopen-keys failopen-handoff
           s1-boot s1-options s1-tried s1-bcb s1-nos2 s1-abi1 s1-s2-return s1-merging-other s1-s2-reset s1-record-newer
-          s1-none s1-longopts s1-refund-recovery s1-refund-poweroff)
+          s1-none s1-longopts s1-badopt s1-refund-recovery s1-refund-poweroff)
     [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ] && SCEN+=(visor-boot visor-oneshot visor-menu-force visor-other)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
@@ -1447,6 +1449,36 @@ EOF
             vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # 复位后 systemd-boot 读到就删
             # 第一级为 _b 扣到 5、写回，失败后还回 6、在终止路径写回：BCAB 逐字节回到原样
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-badopt)
+        say "s1-badopt：_b 15/6 未成功、条目带 gk3.observe=2 → 第一级按没给处理、扣到 5、预置 OneShot；第二级先接手这份 OneShot"
+        say "  再检查选项 → fail-open → 串口按键选关机 → 关机之前撤销它"
+        s1fresh "$d" "gk3.observe=2" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-b-active.bin" && {
+            r=0
+            # gk3.menupick 排在 gk3.observe 之后检查，读不到：fail-open 菜单画出来，敲键的时机同 failopen-keys
+            Q=(--inject-on "menu: items " --inject $'\e[A\r' --inject-delay 5 --timeout 120)
+            s1_run "$s" "$d" 1 || r=1
+            t "ESP 日志：接手第一级的 OneShot → 选项不合法 fail-open → 选关机 → 撤销 OneShot → 关机，依次出现" \
+                python3 - "$d/log-1.txt" "$(s1opts "gk3.observe=2" b boot 1)" <<'EOF'
+import sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+def at(p):
+    return next(i for i, x in enumerate(L) if x.startswith(p))
+assert 'load_options: "%s"' % sys.argv[2] in L, "load_options"
+a = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf written by the first stage (the slot is still being verified)")
+b = L.index("!! FAIL-OPEN at options: gk3.observe=2 is not 0|1")
+c = L.index("fail-open: picked poweroff")
+e = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf (written in this run) deleted before power off")
+f = at("gk3boot.result=poweroff (fail-open: power off) ")
+assert a < b < c < e < f, (a, b, c, e, f)
+EOF
+            [ $? = 0 ] || r=1
+            t "QEMU 是 gk3boot 关的机（不是超时）" grep -q '^# qemu exit=0 ' "$d/serial-1.txt" || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            # 第一级扣的那一次留着（fail-open，不是按键菜单里的选择）；第二级在读 misc 之前就 fail-open，记录不写
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=14/1/ok b=15/5" \
+                --rec-unchanged || r=1
             [ $r = 0 ]; } ;;
     s1-refund-recovery)
         say "s1-refund-recovery：_b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot；第二级交给"

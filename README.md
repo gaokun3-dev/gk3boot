@@ -376,7 +376,7 @@ efi        /EFI/gk3boot/gk3boot.efi
 
 交给`boot_x`里的recovery、执行端、第三方Recovery之前，fail-open菜单里"启动 Android"冷复位之前，经第一级时发现`boot_x`内容损坏、标为不可启动后冷复位之前（§5.3），以及动作模式下还在验证的开机（第二级这次扣了选中槽的`tries`，即新槽还没有标记成功；写完BCAB就写），第二级把`LoaderEntryOneShot`写成外层这次开机写下的`LoaderEntrySelected`（属性`NV|BS|RT`，写后读回），从那里重启（例如恢复出厂设置之后）或中途崩溃仍回到这个条目，不会进入外层的默认项。外层读到`LoaderEntryOneShot`就删除它，所以每次开机都要写；同一次运行里已经写过、值还在时不再写。
 
-第一级扣了`tries`时由第一级在加载第二级之前预置（§4.2第5步）。第二级收到`gk3.s1tried=1`时不重复写；值仍等于`LoaderEntrySelected`时把它当作这次运行写下的值（`adopt_s1_oneshot`），关机时照样撤销。
+第一级扣了`tries`时由第一级在加载第二级之前预置（§4.2第5步）。第二级收到`gk3.s1tried=1`时不重复写；值仍等于`LoaderEntrySelected`时把它当作这次运行写下的值（`adopt_s1_oneshot`），关机时照样撤销。接手在检查其他选项之前：第一级把不合法的值（如`gk3.observe=2`）当作没给、照常扣`tries`并预置，第二级随后因这个值fail-open，在fail-open菜单里关机时同样撤销。
 
 不写的情况（只记日志）：外层的`LoaderFeatures`没有bit3（`ENTRY_ONESHOT`）；没有`LoaderEntrySelected`或它不是ASCII；条目是专用条目（带`gk3.action`或`gk3.initrd`）：它的ID就是专用条目自己，从执行端重启会再次进入执行端。写不进去时记异常日志，照常交接。已经验证过的正常启动不预置：Android里的普通重启进外层的默认项，只有必须交给gk3boot的重启（misc里有待执行的BCB、新槽验证中、OTA装好等着启动）由HAL在关机钩子里写；还在验证的开机预置的值由HAL在开机完成时删除（值仍等于`LoaderEntrySelected`、且下一次重启不必交给gk3boot时；与关机钩子在misc的`flock`下串行），所以开机过程中崩溃时外层回到这里扣次数、回落，开机完成之后的重启照常进外层的默认项。在启动菜单或fail-open菜单里关机时，撤销这次运行写下的值。
 
@@ -508,7 +508,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的硬件探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省45个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
+# 第一级与第二级：QEMU端到端（缺省46个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
 # build/里已有fastboot.img与测试内核时另有exec-*）
 bash scripts/test-boot.sh
 
