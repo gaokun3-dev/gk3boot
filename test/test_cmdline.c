@@ -30,39 +30,31 @@ void test_cmdline(void)
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_OK);
         CHECK_STR(out, p ? p + 1 : "");
     }
-    /* 入口的完整追加（README §5.4 的顺序）：经第一级启动的试启动版本 */
+    /* 入口的完整追加（README §5.4 的顺序）：经第一级启动 */
     {
-        gk3_android_args a = {.slot = 1, .bootloader = "gk3boot-1.0.0", .event = "fallback", .s1 = "1.0.0",
-                              .dir = "1.0.1", .trial = true};
+        gk3_android_args a = {.slot = 1, .bootloader = "gk3boot-1.0.0", .event = "fallback", .s1 = "1.0.0"};
         char *tail;
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_OK);
         tail = strstr(out, " androidboot.slot_suffix=");
         CHECK(tail != NULL, "有 slot_suffix");
         if (tail)
             CHECK_STR(tail, " androidboot.slot_suffix=_b androidboot.bootloader=gk3boot-1.0.0"
-                            " androidboot.gk3boot.event=fallback androidboot.gk3boot.s1=1.0.0"
-                            " androidboot.gk3boot.dir=1.0.1 androidboot.gk3boot.trial=1");
+                            " androidboot.gk3boot.event=fallback androidboot.gk3boot.s1=1.0.0");
         CHECK(strncmp(out, base, strlen(base)) == 0, "前面就是头里的 cmdline 原样");
         CHECK(strstr(out, "androidboot.gk3boot.entry") == NULL, "不再传 androidboot.gk3boot.entry");
     }
-    /* 第一级不是按记录直接加载的：s1why 原样传（逗号在允许的字符里）；base 里旧的 entry、s1*、dir、trial 都被去掉 */
+    /* base 里旧的 entry、s1，以及以前的 dir、trial、s1why、executor 都被去掉 */
     {
-        gk3_android_args a = {.slot = 0, .s1 = "0.4.0", .dir = "0.4.0", .s1why = "trial_returned,no_cur,pointer"};
+        gk3_android_args a = {.slot = 0, .s1 = "0.5.0"};
         CHECK_EQ(gk3_cmdline_android("x androidboot.gk3boot.entry=gk3boot-android-a.conf androidboot.gk3boot.s1=old "
                                      "androidboot.gk3boot.dir=old androidboot.gk3boot.trial=1 "
-                                     "androidboot.gk3boot.s1why=scan y", &a, out, sizeof(out)), GK3_OK);
-        CHECK_STR(out, "x y androidboot.slot_suffix=_a androidboot.gk3boot.s1=0.4.0 androidboot.gk3boot.dir=0.4.0 "
-                       "androidboot.gk3boot.s1why=trial_returned,no_cur,pointer");
-        a.s1why = "no_cur pointer";
-        CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_EINVAL);
-        a.s1why = NULL;
-        a.dir = "";
-        CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_EINVAL);
-        a.dir = NULL;
+                                     "androidboot.gk3boot.s1why=scan androidboot.gk3boot.executor=0 y", &a, out,
+                                     sizeof(out)), GK3_OK);
+        CHECK_STR(out, "x y androidboot.slot_suffix=_a androidboot.gk3boot.s1=0.5.0");
         a.s1 = "0.4.0\"";
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_EINVAL);
     }
-    /* 不经第一级（旧第一级之前的条目、用户自建的条目）：没有 s1、dir、trial、s1why */
+    /* 不经第一级（QEMU、开发时直接启动第二级）：没有 s1 */
     {
         gk3_android_args a = {.slot = 0, .bootloader = "gk3boot-0.4.0", .event = "none", .mode = "action"};
         CHECK_EQ(gk3_cmdline_android("x", &a, out, sizeof(out)), GK3_OK);
@@ -72,13 +64,13 @@ void test_cmdline(void)
     /* 观察模式：mode 排在 s1 那几项之后；base 里混进来的旧 gk3boot.* 键被换掉 */
     {
         gk3_android_args a = {.slot = 0, .bootloader = "gk3boot-0.1.0-e4.g5c13441", .event = "none", .s1 = "0.4.0",
-                              .dir = "0.4.0", .mode = "observe"};
+                              .mode = "observe"};
         char *tail;
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_OK);
         tail = strstr(out, " androidboot.slot_suffix=");
         if (tail)
             CHECK_STR(tail, " androidboot.slot_suffix=_a androidboot.bootloader=gk3boot-0.1.0-e4.g5c13441"
-                            " androidboot.gk3boot.event=none androidboot.gk3boot.s1=0.4.0 androidboot.gk3boot.dir=0.4.0"
+                            " androidboot.gk3boot.event=none androidboot.gk3boot.s1=0.4.0"
                             " androidboot.gk3boot.mode=observe");
         CHECK_EQ(gk3_cmdline_android("x androidboot.gk3boot.mode=action y", &a, out, sizeof(out)), GK3_OK);
         CHECK(strstr(out, "mode=action") == NULL, "旧的 mode 被去掉");
@@ -100,18 +92,23 @@ void test_cmdline(void)
         a.streak = "4 5";
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_EINVAL);
     }
-    /* 分派开着时多一项 androidboot.gk3boot.dispatch=1（排最后；旧的被换掉）；不给就不出现 */
+    /* 分派开着时多一项 androidboot.gk3boot.dispatch=1，带执行端时再一项 executor=1（旧的被换掉）；不给就不出现 */
     {
-        gk3_android_args a = {.slot = 0, .bootloader = "gk3boot-0.4.0", .event = "none", .s1 = "0.4.0", .dir = "0.4.0",
-                              .mode = "action", .streak = "1", .dispatch = "1"};
+        gk3_android_args a = {.slot = 0, .bootloader = "gk3boot-0.4.0", .event = "none", .s1 = "0.4.0",
+                              .mode = "action", .streak = "1", .dispatch = "1", .executor = true};
         char *tail;
         CHECK_EQ(gk3_cmdline_android("x androidboot.gk3boot.dispatch=0 y", &a, out, sizeof(out)), GK3_OK);
         tail = strstr(out, " androidboot.slot_suffix=");
         CHECK(tail != NULL && strncmp(out, "x y ", 4) == 0, "旧的 dispatch 被去掉");
         if (tail)
             CHECK_STR(tail, " androidboot.slot_suffix=_a androidboot.bootloader=gk3boot-0.4.0"
-                            " androidboot.gk3boot.event=none androidboot.gk3boot.s1=0.4.0 androidboot.gk3boot.dir=0.4.0"
-                            " androidboot.gk3boot.mode=action androidboot.gk3boot.streak=1 androidboot.gk3boot.dispatch=1");
+                            " androidboot.gk3boot.event=none androidboot.gk3boot.s1=0.4.0"
+                            " androidboot.gk3boot.mode=action androidboot.gk3boot.streak=1 androidboot.gk3boot.dispatch=1"
+                            " androidboot.gk3boot.executor=1");
+        a.executor = false;
+        CHECK_EQ(gk3_cmdline_android("x androidboot.gk3boot.executor=1 y", &a, out, sizeof(out)), GK3_OK);
+        CHECK(strstr(out, "executor") == NULL, "不带执行端：没有 executor，base 里的也去掉");
+        a.executor = true;
         a.dispatch = "1 2";
         CHECK_EQ(gk3_cmdline_android(base, &a, out, sizeof(out)), GK3_EINVAL);
     }

@@ -119,6 +119,8 @@ void gk3_rec_clear_retired(uint8_t *rec)
     rec[O_SET_DEFAULT] = 0;
     rec[O_DEFAULT_OS] = 0;
     gk3_rec_set_flag(rec, GK3_REC_F_CLEAN_POWEROFF, false);
+    /* 第二级版本块里停用的部分（以前的试启动与当前版本）：magic、layout 与 last_slot 之间 */
+    gk3_memset(rec + GK3_REC_S2_OFF + 5, 0, GK3_REC_S2_END - 1 - (GK3_REC_S2_OFF + 5));
 }
 
 uint8_t gk3_rec_dispatch_enter(uint8_t *rec, gk3_bcb_kind why, uint8_t slot, const uint8_t digest[20])

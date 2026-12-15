@@ -203,12 +203,27 @@ void gk3_select_slot(uint8_t bc[32], unsigned hint, uint8_t merge_status, gk3_se
     out->slot = (unsigned)best;
     out->fallback = (unsigned)best != active;
     out->tries_before = out->tries_after = s[best].tries;
-    /* mark_boot_attempt（android.rs）：Retriable 扣 1，Successful 不扣 */
-    if (!s[best].successful) {
-        s[best].tries--;                                 /* bootable 且未成功 ⇒ tries ≥ 1 */
-        gk3_bcab_set_slot(bc, (unsigned)best, &s[best]);
-        gk3_bcab_update_crc(bc);
-        out->decremented = true;
-        out->tries_after = s[best].tries;
-    }
+    /* bootable 且未成功 ⇒ tries ≥ 1 */
+    out->decremented = gk3_bcab_mark_attempt(bc, (unsigned)best, NULL, &out->tries_after);
+}
+
+/* mark_boot_attempt（android.rs）：Retriable 扣 1，Successful 不扣 */
+bool gk3_bcab_mark_attempt(uint8_t bc[32], unsigned slot, uint8_t *before, uint8_t *after)
+{
+    gk3_slot_info s;
+    if (slot >= GK3_BCAB_MAX_SLOTS)
+        return false;
+    gk3_bcab_get_slot(bc, slot, &s);
+    if (before)
+        *before = s.tries;
+    if (after)
+        *after = s.tries;
+    if (s.successful || !s.tries)
+        return false;
+    s.tries--;
+    gk3_bcab_set_slot(bc, slot, &s);
+    gk3_bcab_update_crc(bc);
+    if (after)
+        *after = s.tries;
+    return true;
 }

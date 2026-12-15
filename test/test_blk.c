@@ -74,9 +74,13 @@ void test_fuzz(void)
         gk3_select_slot(buf + 2048, (unsigned)r, (uint8_t)rand(), &sel);
         (void)gk3_rec_validate(buf + 8192);
         (void)gk3_rec_events(buf + 8192, ev, GK3_EV_N);
+        (void)gk3_rec_last_slot(buf + 8192);
         {
-            gk3_s2rec s2;
-            gk3_rec_s2_get(buf + 8192, &s2);
+            gk3_s1info si;
+            char *s = (char *)buf + 40000;
+            s[n % 200] = 0;
+            (void)gk3_s1_parse(s, &si);
+            (void)gk3_s2img_check(buf, n, NULL);
         }
         (void)gk3_smbios_serial(buf + 16384, n, out, 65, NULL);
         {

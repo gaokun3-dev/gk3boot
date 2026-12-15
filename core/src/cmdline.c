@@ -107,8 +107,9 @@ gk3_err gk3_cmdline_android(const char *base, const gk3_android_args *a, char *o
     static const char *const ours[] = {
         "androidboot.slot_suffix", "androidboot.bootloader",
         "androidboot.gk3boot.event", "androidboot.gk3boot.entry", "androidboot.gk3boot.s1",
-        "androidboot.gk3boot.dir", "androidboot.gk3boot.trial", "androidboot.gk3boot.s1why",
+        "androidboot.gk3boot.dir", "androidboot.gk3boot.trial", "androidboot.gk3boot.s1why", /* 以前的键：base 里有也去掉 */
         "androidboot.gk3boot.mode", "androidboot.gk3boot.streak", "androidboot.gk3boot.dispatch",
+        "androidboot.gk3boot.executor",
         "androidboot.serialno", "androidboot.force_normal_boot",
     };
     sbuf b = {out, out_len, 0, false};
@@ -123,8 +124,7 @@ gk3_err gk3_cmdline_android(const char *base, const gk3_android_args *a, char *o
     if (a->slot > 1)
         return GK3_EINVAL;
     if ((a->bootloader && !value_ok(a->bootloader)) || (a->event && !value_ok(a->event)) ||
-        (a->s1 && !value_ok(a->s1)) || (a->dir && !value_ok(a->dir)) || (a->s1why && !value_ok(a->s1why)) ||
-        (a->mode && !value_ok(a->mode)) || (a->streak && !value_ok(a->streak)) ||
+        (a->s1 && !value_ok(a->s1)) || (a->mode && !value_ok(a->mode)) || (a->streak && !value_ok(a->streak)) ||
         (a->dispatch && !value_ok(a->dispatch)) || (a->serialno && !value_ok(a->serialno)))
         return GK3_EINVAL;
     while ((n = next_token(&p, &t)) != 0) {
@@ -147,18 +147,14 @@ gk3_err gk3_cmdline_android(const char *base, const gk3_android_args *a, char *o
         kv(&b, "androidboot.gk3boot.event", a->event);
     if (a->s1)
         kv(&b, "androidboot.gk3boot.s1", a->s1);
-    if (a->dir)
-        kv(&b, "androidboot.gk3boot.dir", a->dir);
-    if (a->trial)
-        kv(&b, "androidboot.gk3boot.trial", "1");
-    if (a->s1why)
-        kv(&b, "androidboot.gk3boot.s1why", a->s1why);
     if (a->mode)
         kv(&b, "androidboot.gk3boot.mode", a->mode);
     if (a->streak)
         kv(&b, "androidboot.gk3boot.streak", a->streak);
     if (a->dispatch)
         kv(&b, "androidboot.gk3boot.dispatch", a->dispatch);
+    if (a->executor)
+        kv(&b, "androidboot.gk3boot.executor", "1");
     if (a->serialno)
         kv(&b, "androidboot.serialno", a->serialno);
     if (a->force_normal_boot)

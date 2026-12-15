@@ -280,6 +280,10 @@ typedef struct {
     uint8_t tries_before, tries_after;
 } gk3_sel;
 
+/* mark_boot_attempt（GBL android.rs）：slot 未标成功且 tries > 0 时 tries 减 1、重算 CRC，返回 true；
+ * before / after（可为 NULL）给出前后的 tries。已标成功或 tries 为 0 时不改，返回 false。 */
+bool gk3_bcab_mark_attempt(uint8_t bc[32], unsigned slot, uint8_t *before, uint8_t *after);
+
 /* bc 就地修改（只有 decremented 时才改，且只改该槽 tries + CRC）。
  * merge_status 取自 virtual_ab 消息（gk3_vab_*），已按 source_slot 规则处理过的那个值。 */
 void gk3_select_slot(uint8_t bc[32], unsigned hint, uint8_t merge_status, gk3_sel *out);
@@ -329,12 +333,14 @@ uint8_t gk3_vab_effective(const gk3_vab *v, unsigned current_slot);
  *   360  set_default u8（停用，位置保留）：旧的一次性"设默认系统"请求 0=无 1=windows 2=android
  *   361  default_os u8（停用，位置保留）：旧的默认系统缓存 0=未知 1=android 2=windows
  *   362  reserved[22]（全零）
- *   384  第二级版本块（384–528，布局见下面的"第二级版本块"一节；s2_magic 不对时整块视为空）
+ *   384  第二级版本块（384–528，见下面的"两级加载"一节）：只剩 magic、layout 与 528 的 last_slot，389–527 停用
  *   529  reserved[...]（全零；v1 的老读者不看这些字节，老写者整份原样带过 ⇒ 扩字段不升版本）
  *   1024 events[GK3_EV_N]，每条 16 字节：seq u32 / code u16 / slot u8 / flags u8（bit0 已通知）/ aux u32 / reserved u32
  *   2044 crc32 u32 = CRC32(前 2044 字节)
- * 停用的字段（flags bit2、21、22、360、361；事件码 10–13）不挪作他用：除了降级期间的旧 HAL 已没有写者，
- * 第二级写记录前用 gk3_rec_clear_retired 把它们清零（旧 HAL 写入的请求因此作废），也不再有读取它们的接口。
+ * 停用的字段（flags bit2、21、22、360、361、389–527；事件码 10–13、15、16）不挪作他用：除了降级期间的旧 HAL
+ * 已没有写者，第二级写记录前用 gk3_rec_clear_retired 把它们清零（旧 HAL 写入的请求因此作废），也不再有读取它们的接口。
+ * 兼容：boot_x 里的第二级随 ROM 走，刷回旧版 boot.img 时旧版第二级会读写新版留下的记录。所以记录只能向后兼容地
+ * 扩展：版本号保持 1，新字段只放在保留区，写者整份原样带过不认识的字节；版本号不是 1 的记录不重建、不写。
  */
 #define GK3_REC_MAGIC   0x52334B47u
 #define GK3_REC_VERSION 1u
@@ -353,17 +359,22 @@ typedef enum {
     GK3_EV_TO_WINDOWS,      /* 12 入口转去了 Windows：aux 1 next=windows / 2 clean_poweroff */
     GK3_EV_DEFAULT_SET,     /* 13 应 set_default 请求改了默认系统：aux 1 Android / 2 Windows，slot 0 成功 / 1 写变量失败 */
     GK3_EV_RECOVERY_LOOP,   /* 14 同一份BCB交给boot镜像里的recovery 3次仍未清除，第4次改进执行端菜单：aux = gk3_bcb_kind */
-    /* —— 两级加载（第一级 + 版本目录里的第二级）—— */
-    GK3_EV_S2_TRIAL_FAILED, /* 15 试启动版本失败：slot = trial_slot，aux = 原因（GK3_S2F_*）；由写 trial_state=2 的一方追加 */
-    GK3_EV_S2_FALLBACK,     /* 16 第二级不是按记录直接加载的：slot = 0xFF，aux = GK3_S1W_EV_AUX(gk3.s1why)；第二级追加 */
+    /* —— 停用：ESP 上版本目录的两级加载（第二级改放 boot_x 的 second 段之前），不再产生 —— */
+    GK3_EV_S2_TRIAL_FAILED, /* 15 试启动版本失败 */
+    GK3_EV_S2_FALLBACK,     /* 16 第一级没有按记录直接加载第二级 */
 } gk3_ev_code;
 
-/* 事件 GK3_EV_BOOT_CORRUPT（slot = 损坏的槽）的 aux：第二级读 boot_x 时发现的内容错误（README §5.3） */
+/* 事件 GK3_EV_BOOT_CORRUPT（slot = 损坏的槽）的 aux：第二级读 boot_x 时发现的内容错误（1–5），或第一级拒绝这一槽
+ * 的原因（6–8，第二级按 gk3.s1bad 补记）（README §5.3） */
 #define GK3_BOOTC_HEADER  1u  /* 头解析失败、头版本不是 2、total_size 不合理 */
 #define GK3_BOOTC_ID      2u  /* 按头算出的 SHA-1(id) 与头里的不符 */
 #define GK3_BOOTC_KERNEL  3u  /* 内核段不是 PE */
 #define GK3_BOOTC_RAMDISK 4u  /* 没有 ramdisk */
 #define GK3_BOOTC_DTB     5u  /* dtb 段不是有效的 FDT */
+#define GK3_BOOTC_NO_S2   6u  /* second 段里没有可用的 gk3boot（gk3_s2img_check 不通过，或镜像头本身无效） */
+#define GK3_BOOTC_S2_LOAD 7u  /* 第一级 LoadImage 失败 */
+#define GK3_BOOTC_S2_RETURNED 8u /* 第二级返回了第一级 */
+#define GK3_BOOTC_MAX     8u
 
 #define GK3_REC_F_MIGRATED    0x1u
 #define GK3_REC_F_IN_FALLBACK 0x2u  /* 上一次是回落启动：回落只在"进入"的那一次记事件、写 ESP 日志 */
@@ -408,13 +419,11 @@ void gk3_rec_clear_retired(uint8_t *rec);
 
 /* 安装器写进 misc 的初始状态（gk3-misc init 与两个安装器共用这一份）：
  *   head = misc 偏移 0 起的 GK3_MISC_INIT_HEAD_SIZE 字节：BCB 清零 + bootloader_control（gk3_bcab_init_install）；
- *   rec  = misc 偏移 GK3_MISC_GK3_OFF 的 GK3 记录：gk3_rec_init + 在全零 BCB 上做首跑迁移；s2ver 非 NULL 时再写
- *          第二级版本块（cur_ver = s2ver，没有试启动，trial_slot = 0xFF），最后 seal。
- * slot 0/1 是装进去的那一槽；s2ver 必须合 gk3_s2_ver_ok（不合规返回 GK3_EINVAL）。两份都用 gk3_bcab_validate /
- * gk3_rec_validate 自检过才返回 GK3_OK。 */
+ *   rec  = misc 偏移 GK3_MISC_GK3_OFF 的 GK3 记录：gk3_rec_init + 在全零 BCB 上做首跑迁移，最后 seal。
+ * slot 0/1 是装进去的那一槽（其他值返回 GK3_EINVAL）。两份都用 gk3_bcab_validate / gk3_rec_validate 自检过才返回
+ * GK3_OK。 */
 #define GK3_MISC_INIT_HEAD_SIZE (GK3_MISC_BCAB_OFF + GK3_MISC_BCAB_SIZE)
-gk3_err gk3_misc_build_install(uint8_t head[GK3_MISC_INIT_HEAD_SIZE], uint8_t rec[GK3_REC_SIZE], unsigned slot,
-                               const char *s2ver);
+gk3_err gk3_misc_build_install(uint8_t head[GK3_MISC_INIT_HEAD_SIZE], uint8_t rec[GK3_REC_SIZE], unsigned slot);
 
 /* 分派计数：同一份 BCB（摘要相同）就 +1 并返回新值，不同就重置为 1。 */
 uint8_t gk3_rec_dispatch_enter(uint8_t *rec, gk3_bcb_kind why, uint8_t slot, const uint8_t digest[20]);
@@ -474,158 +483,80 @@ uint32_t gk3_rec_events(const uint8_t *rec, gk3_event *out, uint32_t max);
 void gk3_rec_events_mark_notified(uint8_t *rec, uint32_t upto_seq);
 const char *gk3_ev_name(gk3_ev_code c);
 
-/* ------------------------------------------------------------------ 第二级版本块（两级加载，core/src/s2.c）
+/* ------------------------------------------------------------------ 两级加载（core/src/s1.c）
  *
- * ESP 上：EFI/gk3boot/gk3boot.efi 是第一级（固定路径，基本不改），EFI/gk3boot/<版本>/gk3boot.efi 是第二级
- * （版本目录里另有执行端 fastboot.img）。第一级按 GK3 记录里的版本块选版本目录、维护试启动次数。
+ * ESP 上的 EFI/gk3boot/gk3boot.efi 是第一级（固定路径，很小）。第二级 gk3boot.efi 随 ROM 构建，放在 boot 镜像
+ * （v2 头）的 second 段里，boot_a、boot_b 各一份，跟内核一起走 A/B 更新与回退。第一级选槽、为未确认的槽扣 tries、
+ * 读这一槽 boot_x 的 second 段，确认是 gk3boot 第二级后从内存加载；不是就把这一槽标为不可启动、重新选槽。
  *
- * 版本块在 GK3 记录（记录版本仍是 1）的 384–528，小端：
- *   384  s2_magic u32 = 0x56334B47（字节 47 4B 33 56，"GK3V"）；不等于它时整块视为空
- *   388  s2_layout u8 = 1：读者只要求 ≥1；以后扩展只在本块末尾之后加字段；写者在块已存在时保留原值
- *   389  trial_state u8：0 无试启动，1 试启动中，2 已失败（失败的 trial_ver 留到第一级采纳下一份登记时覆盖）；其他值按 0
- *   390  trial_left u8：剩余试启动次数 0–7（读到更大的值按 7）
- *   391  trial_slot u8：登记时的目标槽 0=_a 1=_b，0xFF=不限（读到其他值按 0xFF）；没有试启动时写 0xFF
- *   392  req_id u64：最近一次被第一级采纳的登记文件的 id；0 = 没有
- *   400  trial_ver[64]：试启动版本串，ASCII，NUL 结尾并以 NUL 补齐；空串 = 无
- *   464  cur_ver[64]：当前版本串（已在一次 Android 开机完成中证明可用），编码同上
- *   528  last_slot u8：第二级最近一次启动 Android 所用的槽，0 未知 1=_a 2=_b（读到其他值按 0）
- * 字段里的版本串不合 gk3_s2_ver_ok 时按空串处理。比较版本串一律不分大小写：版本目录在 FAT 上，
- * 只差大小写的两个名字是同一个目录。 */
+ * GK3 记录的第二级版本块（384–528）只剩：
+ *   384  s2_magic u32 = 0x56334B47（"GK3V"）；不等于它时整块视为空（last_slot 视为 0）
+ *   388  s2_layout u8 = 1（读者只要求 ≥ 1，写者在块已存在时保留原值）
+ *   389–527 停用（以前的试启动与当前版本；gk3_rec_clear_retired 清零）
+ *   528  last_slot u8：第二级最近一次启动 Android 所用的槽，0 未知 1=_a 2=_b（读到其他值按 0）；BCAB 无效时的提示槽 */
 #define GK3_REC_S2_OFF   384u
 #define GK3_REC_S2_END   529u    /* 本版认识的字段到 528 为止（含） */
 #define GK3_S2_MAGIC     0x56334B47u
 #define GK3_S2_LAYOUT    1u
 #define GK3_S2_VER_MAX   63u     /* 版本串最长 63 个字符 */
-#define GK3_S2_TRIES     3u      /* postinstall 登记的次数 */
-#define GK3_S2_TRIES_MAX 7u
-#define GK3_S2_SLOT_ANY  0xFFu   /* trial_slot：不限 */
 
-typedef enum { GK3_S2T_NONE = 0, GK3_S2T_PENDING = 1, GK3_S2T_FAILED = 2 } gk3_s2t;
+/* last_slot：0 未知 1=_a 2=_b。set 在块为空时写 magic 与 layout=1；不封签。 */
+uint8_t gk3_rec_last_slot(const uint8_t *rec);
+void gk3_rec_set_last_slot(uint8_t *rec, uint8_t v);
 
-typedef struct {
-    bool present;              /* s2_magic 对、s2_layout ≥ 1 */
-    gk3_s2t trial_state;
-    uint8_t trial_left;
-    uint8_t trial_slot;        /* 0 / 1；0xFF = 不限 */
-    uint64_t req_id;
-    char trial_ver[64];
-    char cur_ver[64];
-    uint8_t last_slot;         /* 0 未知 1=_a 2=_b */
-} gk3_s2rec;
-
-/* 读版本块。块为空时 out 全零、present=false。 */
-void gk3_rec_s2_get(const uint8_t *rec, gk3_s2rec *out);
-/* 写版本块：块为空时写 magic 与 layout=1；块已在且 layout ≥ 1 时保留原 layout。只写本版认识的字段（384–528），
- * 本块末尾之后的字节不动；不合规的版本串写成空串；不封签（调用方 gk3_rec_seal）。in->present 不看。 */
-void gk3_rec_s2_put(uint8_t *rec, const gk3_s2rec *in);
-/* 版本串（= 版本目录名）：1–63 个字符，只含 [A-Za-z0-9._+-]，不等于 "." ".."，不等于（不分大小写）
- * EFI/gk3boot/ 下的保留名 gk3boot.efi、current、trial、log、probe，也不以 ".new" 结尾（写文件时的临时名）。 */
+/* 版本串：1–63 个 [A-Za-z0-9._+-]，不是 "." 或 ".."（进 androidboot.bootloader=gk3boot-<串> 与第二级的标记）。 */
 bool gk3_s2_ver_ok(const char *v);
-/* 版本串排序（目录扫描按它降序）：数字段按数值比，其余按字节；只有逐字节相同的两个串才返回 0。 */
-int gk3_s2_ver_cmp(const char *a, const char *b);
-/* 两个版本串是否指同一个版本目录（不分大小写；NULL 与空串不等于任何串）。 */
-bool gk3_s2_ver_eq(const char *a, const char *b);
 
-/* 试启动失败的原因（事件 GK3_EV_S2_TRIAL_FAILED 的 aux） */
-#define GK3_S2F_EXHAUSTED    1u  /* 次数用完 */
-#define GK3_S2F_LOAD         2u  /* 第一级加载第二级失败 */
-#define GK3_S2F_RETURNED     3u  /* 第二级返回 */
-#define GK3_S2F_FAILOPEN     4u  /* 第二级 fail-open */
-#define GK3_S2F_MISSING      5u  /* 版本目录缺失（没有非空的 gk3boot.efi） */
-#define GK3_S2F_VOIDED       6u  /* HAL 判定这次没有按登记启动（作废） */
-#define GK3_S2F_BOOT_CORRUPT 7u  /* 试启动版本发现选中槽的 boot_x 内容损坏 */
+/* 第二级的标记：二进制里的 ASCII 串 GK3_S2_MARKER（后接版本串与 NUL）。串里写明它认得的第一级 ABI。 */
+#define GK3_S1_ABI       2u
+#define GK3_S2_MARKER    "gk3boot-second s1abi=2 "
+#define GK3_S2IMG_MAX    (16u * 1024u * 1024u)   /* 第一级读 second 段的上限（第二级连同执行端约 1.3 MB） */
 
-/* 登记文件 EFI/gk3boot/trial（postinstall 写，第一级读）：ASCII、LF、不超过 256 字节：
- *   GK3TRIAL 1
- *   version=<版本串>
- *   slot=<a|b>
- *   tries=<1-7>
- *   id=<16 位小写十六进制，不为全 0>
- * 第一行必须逐字节等于 "GK3TRIAL 1"；其后的键顺序不限，不认识的键忽略；四个键缺一、重复或值不合规则整份无效。 */
-#define GK3_S2REQ_MAX 256u
+/* second 段（p，n 字节）是不是第二级：MZ、e_lfanew 处的 "PE\0\0"、machine 0xAA64、可选头 magic 0x20B、
+ * subsystem 10（EFI application），且含 GK3_S2_MARKER，其后是合 gk3_s2_ver_ok 的版本串、以 NUL 结尾。
+ * 是则返回 GK3_OK 并把版本串写进 ver（ver 可为 NULL，否则至少 GK3_S2_VER_MAX+1 字节）；不是 PE 返回 GK3_EMAGIC，
+ * PE 不对（machine、magic、subsystem、头越界）返回 GK3_EINVAL，没有标记或版本串不合规返回 GK3_ENOENT。 */
+gk3_err gk3_s2img_check(const uint8_t *p, size_t n, char *ver);
+
+/* 第一级的选槽：gk3_select_slot，attempt 为 false 时不扣 tries（bc 不改，out->decremented 为 false）。
+ * 第一级只在 BCB 为空、条目没有 gk3.action / gk3.initrd / gk3.slot、不是观察模式时扣（进 recovery、执行端的那一次
+ * 不扣；这几种之后又改为启动 Android 的，由第二级扣）。 */
+void gk3_s1_select(uint8_t bc[32], unsigned hint, uint8_t merge_status, bool attempt, gk3_sel *out);
+
+/* 第一级交给第二级的选槽结果（LoadOptions 的 gk3.s1* 键，README §4.3）。 */
+typedef enum {
+    GK3_S1SEL_BOOT = 0,        /* gk3_select_slot 选出的槽 */
+    GK3_S1SEL_BCAB_INVALID,    /* BCAB 无效：按提示槽（或它的另一槽），不写 BCAB */
+    GK3_S1SEL_NOSLOT,          /* 两槽都不可启动：第二级只为执行端而运行 */
+    GK3_S1SEL_MERGING,         /* 合并中、active 槽不可启动：同上 */
+    GK3_S1SEL_FORCED,          /* 条目里的 gk3.slot */
+    GK3_S1SEL_COUNT
+} gk3_s1sel;
+const char *gk3_s1sel_name(gk3_s1sel k);
+
+#define GK3_S1_BAD_MAX 4u
 typedef struct {
-    char ver[64];
-    uint8_t slot;              /* 0 = _a，1 = _b */
-    uint8_t tries;             /* 1–7 */
-    uint64_t id;
-} gk3_s2req;
-gk3_err gk3_s2req_parse(const uint8_t *buf, size_t len, gk3_s2req *out);
-/* 测试用；postinstall 用 shell 写同样的字节。返回长度（不含 NUL）；参数不合规或放不下返回 -1。 */
-long gk3_s2req_format(const gk3_s2req *r, char *out, size_t cap);
-
-/* gk3.s1why 的各项（第一级交给第二级的 LoadOptions）：位序就是列举顺序，格式化时也按这个顺序列出。 */
-#define GK3_S1W_TRIAL_MISSING   0x001u
-#define GK3_S1W_TRIAL_EXHAUSTED 0x002u
-#define GK3_S1W_TRIAL_NOWRITE   0x004u
-#define GK3_S1W_TRIAL_LOAD      0x008u
-#define GK3_S1W_TRIAL_RETURNED  0x010u
-#define GK3_S1W_NO_CUR          0x020u
-#define GK3_S1W_CUR_LOAD        0x040u
-#define GK3_S1W_CUR_RETURNED    0x080u
-#define GK3_S1W_POINTER         0x100u
-#define GK3_S1W_SCAN            0x200u
-#define GK3_S1W_COUNT           10u
-/* 事件 GK3_EV_S2_FALLBACK 的 aux：bit0 no_cur、bit1 cur_load、bit2 cur_returned、bit3 pointer、bit4 scan；
- * 0 = 这几项都没有（第二级只在不为 0 时追加这条事件） */
-#define GK3_S1W_EV_AUX(why) ((uint32_t)(((why) >> 5) & 0x1fu))
-/* 第 bit 项的名字（trial_missing … scan）；越界返回 NULL */
-const char *gk3_s1why_name(unsigned bit);
-/* why → "trial_returned,no_cur,pointer"（逗号分隔、按位序；why 为 0 时是空串）。返回长度；放不下返回 -1。 */
-long gk3_s1why_format(uint16_t why, char *out, size_t cap);
-/* 上面的逆运算，顺序不限。不认识的项跳过（以后的第一级可能新增原因）；空串、空项（含开头、结尾多一个逗号）、
- * 项里有 [a-z0-9_] 之外的字节时返回 GK3_EINVAL（*why 置 0）。 */
-gk3_err gk3_s1why_parse(const char *s, uint16_t *why);
-
-/* 第一级的 ABI（交给第二级的 LoadOptions 键，见 gk3_s1_loadopts）。第一级接口冻结：以后的第一级必须能加载旧第二级，
- * 旧第一级也必须能加载新第二级（第二级缺 gk3.s1* 键时按"不经第一级"处理）。 */
-#define GK3_S1_ABI 1u
-
-/* 第一级的决定（纯函数）：调用方给出记录、登记文件的解析结果与"某版本目录里有没有非空的 gk3boot.efi"的回调。
- *   rec_ok：记录有效（gk3_rec_validate == GK3_OK，且读 misc 成功）；
- *   rec_wr：记录可写 —— 能读 misc，且记录不是 magic 对、版本号不同的那种（以后的格式：不重建、不写、不读版本块）；
- *   req：有效的登记文件，没有为 NULL。
- * 有登记文件、记录可写、且（记录无效或其 req_id 不等于登记的 id）时采纳：记录无效就先 gk3_rec_init；登记的版本等于
- * cur_ver 时只记 id、清空试启动字段，否则登记为试启动（trial_left = min(tries, 7)，覆盖原有的失败记录）。
- * 然后（记录有效或刚重建时）：试启动中的版本目录缺失 → 标失败（aux 5）；次数用完 → 标失败（aux 1）；否则次数减 1、
- * 作为首选候选。cur_ver 非空且不等于试启动候选时追加为候选，为空时 why 加 no_cur。
- * 记录有改动时 rec_write = true：调用方封签、写回 misc 并读回之后才能加载；写回失败时调 gk3_s1_plan_nowrite。 */
-#define GK3_S1C_TRIAL   1u
-#define GK3_S1C_CUR     2u
-#define GK3_S1C_POINTER 3u
-#define GK3_S1C_SCAN    4u
-typedef struct {
-    char ver[64];
-    uint8_t kind;              /* GK3_S1C_* */
-} gk3_s1cand;
-typedef struct {
-    bool rec_write;            /* 加载之前要先把 rec 写回 misc（写后读回） */
-    unsigned n;
-    gk3_s1cand c[2];           /* 首选候选（试启动、当前）；指针与扫描由调用方在这些都失败后再取 */
-    uint16_t why;              /* GK3_S1W_* 的位掩码；调用方在后续失败时继续置位 */
-} gk3_s1plan;
-void gk3_s1_decide(uint8_t *rec, bool rec_ok, bool rec_wr, const gk3_s2req *req,
-                   bool (*dir_ok)(void *ctx, const char *ver), void *ctx, gk3_s1plan *out);
-/* 写回失败：这次不试启动（没有扣到次数就不能试）—— 从候选里去掉试启动版本并在 why 里加 trial_nowrite。
- * 返回 true = 去掉了一个试启动候选。 */
-bool gk3_s1_plan_nowrite(gk3_s1plan *p);
-/* 把进行中的试启动标成失败（trial_state=2、trial_left=0，trial_ver 保留）并追加事件 GK3_EV_S2_TRIAL_FAILED
- * （slot = trial_slot，aux = reason）。版本块不在或没有进行中的试启动时什么都不改、返回 false；true = 要写回。
- * rec 必须是有效记录；不封签。第一级（aux 1、2、3、5）与第二级（aux 4、7）共用。 */
-bool gk3_s1_trial_failed(uint8_t *rec, uint32_t reason);
-/* 目录扫描是否跳过 ver：rec 为盘上的记录 —— 本次决定之后写回成功时是内存中的那份，写回失败时是读到的那份
- * （gk3_s1_decide 改动之前的副本：采纳登记会覆盖 trial_ver，没写进去的那份里已看不到盘上失败的版本）；
- * rec_ok = 它有效（原本有效，或采纳时重建过）；req 可为 NULL。
- * 跳过：记录里 trial_state 为 1 或 2 时的 trial_ver；登记文件有效、而记录无效或其 req_id 不等于登记的 id 时
- * （登记没有被采纳），登记里的版本。 */
-bool gk3_s1_scan_skip(const uint8_t *rec, bool rec_ok, const gk3_s2req *req, const char *ver);
+    char s1ver[GK3_S2_VER_MAX + 1]; /* gk3.s1：第一级的版本 */
+    unsigned slot;             /* gk3.s1slot：0 = _a，1 = _b */
+    gk3_s1sel sel;             /* gk3.s1sel */
+    bool tried;                /* gk3.s1tried=1：第一级已为 slot 扣过 tries、写回 BCAB、预置了 OneShot */
+    unsigned n_bad;            /* gk3.s1bad：第一级这次拒绝并标为不可启动的槽 */
+    struct {
+        uint8_t slot;
+        uint8_t why;           /* GK3_BOOTC_NO_S2 … GK3_BOOTC_S2_RETURNED */
+    } bad[GK3_S1_BAD_MAX];
+} gk3_s1info;
 
 /* 第一级交给第二级的 LoadOptions：外层的 LoadOptions（UCS-2，最多 in_chars 个字符，遇 NUL 停；in 可为 NULL）
- * 去掉以 gk3.s1= gk3.s1abi= gk3.ver= gk3.trial= gk3.s1why= 开头的词（空格或制表符分隔），其余的词按原顺序、
- * 以一个空格相连，再追加 "gk3.s1=<s1ver> gk3.s1abi=1 gk3.ver=<ver> gk3.trial=<0|1>"，why 不为 0 时再加
- * " gk3.s1why=<gk3_s1why_format>"。s1ver、ver 必须合 gk3_s2_ver_ok。返回字符数（不含结尾 NUL，out 总是
- * NUL 结尾）；参数不合规或放不下返回 -1。 */
-long gk3_s1_loadopts(const uint16_t *in, size_t in_chars, const char *s1ver, const char *ver, bool trial,
-                     uint16_t why, uint16_t *out, size_t out_chars);
+ * 去掉以 gk3.s1 开头的词，以及 ABI 1 的 gk3.ver= gk3.trial=（空格或制表符分隔），其余的词按原顺序、以一个空格相连，
+ * 再追加 "gk3.s1=<s1ver> gk3.s1abi=2 gk3.s1slot=<a|b> gk3.s1sel=<名字> gk3.s1tried=<0|1>"，n_bad 不为 0 时再加
+ * " gk3.s1bad=<槽字母><原因>[,…]"（如 a6,b7）。返回字符数（不含结尾 NUL，out 总是 NUL 结尾）；参数不合规
+ * （版本串、槽、种类、原因）或放不下返回 -1。 */
+long gk3_s1_loadopts(const uint16_t *in, size_t in_chars, const gk3_s1info *info, uint16_t *out, size_t out_chars);
+
+/* 第二级读这些键（opts 是 ASCII 的 LoadOptions）：没有 gk3.s1= 返回 GK3_ENOENT（不经第一级）；gk3.s1abi 不是 2、
+ * 版本串、槽、种类、tried 或 bad 不合规返回 GK3_EINVAL（第二级按"不经第一级"处理并记异常）；否则 GK3_OK。 */
+gk3_err gk3_s1_parse(const char *opts, gk3_s1info *out);
 
 /* ------------------------------------------------------------------ 开机菜单的触发（core/src/keys.c） */
 
@@ -690,13 +621,11 @@ typedef struct {
     const char *bootloader;     /* "gk3boot-<ver>"，NULL 不加 */
     const char *event;          /* androidboot.gk3boot.event，NULL 不加 */
     const char *s1;             /* androidboot.gk3boot.s1=<第一级的版本>（LoadOptions 的 gk3.s1）：只在经第一级启动时给，NULL 不加 */
-    const char *dir;            /* androidboot.gk3boot.dir=<加载的版本目录>（gk3.ver）：同上 */
-    bool trial;                 /* androidboot.gk3boot.trial=1：这次加载的是试启动版本（gk3.trial=1），false 不加 */
-    const char *s1why;          /* androidboot.gk3boot.s1why=<gk3.s1why>：第一级不是按记录直接加载时给，NULL 不加 */
     const char *mode;           /* androidboot.gk3boot.mode=observe|action（观察模式要能从 Android 侧认出来），NULL 不加 */
     const char *streak;         /* androidboot.gk3boot.streak=<GK3 连续未完成启动计数>（动作模式），NULL 不加 */
     const char *dispatch;       /* androidboot.gk3boot.dispatch=1：动作模式且 BCB 分派开着（HAL 据此决定 Parts 的
                                  * "重启到引导菜单"有没有用 —— 分派关时 reboot,bootloader 写的 BCB 只记录不执行）；NULL 不加 */
+    bool executor;              /* androidboot.gk3boot.executor=1：这个第二级带执行端（嵌在它的 PE 里），false 不加 */
     const char *serialno;       /* androidboot.serialno（gk3_smbios_serial取到的整机序列号；init据此设ro.boot.serialno
                                  * 与ro.serialno，recovery里也一样）；NULL不加，由Android侧的serialno.rc决定 */
     bool force_normal_boot;     /* androidboot.force_normal_boot=1：boot镜像带recovery时的正常启动（first stage init

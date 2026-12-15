@@ -1,11 +1,14 @@
 # gk3boot 的 UEFI 程序（aarch64 PE），在 scripts/gk3boot-build.Dockerfile 的容器里构建：
 #
 #   make -C efi                 → build/efi/{gk3boot,gk3boot-stage1,gk3probe,gk3probe-child,gk3-fake-*}.efi
-#                                  （gk3boot.efi 是第二级，gk3boot-stage1.efi 是装到 ESP 上 \EFI\gk3boot\gk3boot.efi 的第一级）
+#                                  （gk3boot.efi 是第二级，随 ROM 放进 boot 镜像的 second 段；gk3boot-stage1.efi 是
+#                                   装到 ESP 上 \EFI\gk3boot\gk3boot.efi 的第一级）
 #   make -C efi VERSION=<串>     探针里打印的版本（scripts/test-probe.sh 传 git 描述）
-#   make -C efi BOOT_VERSION=<串> gk3boot 的版本（进 androidboot.bootloader=gk3boot-<串> 与 ESP 上的版本目录名，
+#   make -C efi BOOT_VERSION=<串> gk3boot 的版本（进 androidboot.bootloader=gk3boot-<串> 与两级的标记，
 #                                              规则同 gk3_s2_ver_ok，不合规时构建失败；scripts/test-boot.sh 传
 #                                              scripts/version.sh 的版本串）
+#   make -C efi FASTBOOT_IMG=<路径> 把执行端 fastboot.img 嵌进第二级（scripts/build-prebuilt.sh 传
+#                                              scripts/build-fastboot-img.sh 的产物）；不给时第二级不带执行端
 #
 # 工具链选 gnu-efi（Debian 包 gnu-efi 3.0.18）而不是 EDK2，理由见 README.md §8.3：
 # 一个包、一条 gcc 命令就能把 freestanding 的 libgk3core 原样链进来；EDK2 要 BaseTools + .inf/.dsc
@@ -81,18 +84,35 @@ $(B)/boot/%.o: $(GK3)/efi/boot/%.c $(LIB_HDR) $(GK3)/efi/boot/handoff.h $(GK3)/c
 	    -DGK3BOOT_DISPATCH_DEFAULT=$(DISPATCH_DEFAULT) -c $< -o $@
 
 # 版本串变了就重编 gk3boot.c（版本进二进制，也进 cmdline）：.version 只在内容变时才换 mtime。
-# 版本串也是 ESP 上的目录名 EFI/gk3boot/<串>/：规则同 gk3_s2_ver_ok（core/src/s2.c），不合规的版本目录第一级永远
-# 不加载，构建时就拒绝。经环境变量读、不拼进 shell 命令：串里的引号等字符不会改变 shell 的语义
+# 版本串也进两级的标记（第一级按 gk3_s2_ver_ok 认第二级的标记）：规则同 gk3_s2_ver_ok（core/src/s1.c），不合规的
+# 第二级第一级永远不加载，构建时就拒绝。经环境变量读、不拼进 shell 命令：串里的引号等字符不会改变 shell 的语义
 export BOOT_VERSION
 $(B)/boot/.version: FORCE_BOOT_VERSION
-	@v=$$BOOT_VERSION; l=$$(printf '%s' "$$v" | tr 'A-Z' 'a-z'); \
-	case "$$l" in ""|.|..|gk3boot.efi|current|trial|log|probe|*.new|*[!a-z0-9._+-]*) v= ;; esac; \
+	@v=$$BOOT_VERSION; \
+	case "$$v" in ""|.|..|*[!A-Za-z0-9._+-]*) v= ;; esac; \
 	[ -n "$$v" ] && [ $${#v} -le 63 ] || { echo "✗ BOOT_VERSION=$$BOOT_VERSION 不合规（gk3_s2_ver_ok：1–63 个" \
-	    "[A-Za-z0-9._+-]，不是 . .. gk3boot.efi current trial log probe，不以 .new 结尾，不分大小写）" >&2; exit 1; }
+	    "[A-Za-z0-9._+-]，不是 . 或 ..）" >&2; exit 1; }
 	@mkdir -p $(dir $@)
 	@echo '$(BOOT_VERSION)' | cmp -s - $@ || echo '$(BOOT_VERSION)' > $@
 FORCE_BOOT_VERSION:
 $(B)/boot/gk3boot.o: $(B)/boot/.version
+
+# 执行端：FASTBOOT_IMG 的路径或内容变了就重新嵌入（.fbimg 记路径与 sha256，只在变时换 mtime）。必须是 gzip
+# （执行端的 initramfs），预算 4 MiB（scripts/build-fastboot-img.sh 同样断言）
+FASTBOOT_IMG ?=
+FBIMG_MAX := 4194304
+export FASTBOOT_IMG
+$(B)/boot/.fbimg: FORCE_BOOT_VERSION
+	@mkdir -p $(dir $@)
+	@f=$$FASTBOOT_IMG; s=none; if [ -n "$$f" ]; then \
+	    [ -s "$$f" ] || { echo "✗ FASTBOOT_IMG=$$f 不存在或为空" >&2; exit 1; }; \
+	    [ "$$(head -c 2 "$$f" | od -An -tx1 | tr -d ' ')" = 1f8b ] || { echo "✗ FASTBOOT_IMG=$$f 不是 gzip" >&2; exit 1; }; \
+	    [ $$(stat -c %s "$$f") -le $(FBIMG_MAX) ] || { echo "✗ FASTBOOT_IMG=$$f 超过 $(FBIMG_MAX) 字节" >&2; exit 1; }; \
+	    s="$$(realpath "$$f") $$(sha256sum < "$$f" | cut -c1-64)"; fi; \
+	echo "$$s" | cmp -s - $@ || echo "$$s" > $@
+$(B)/boot/fbimg_blob.o: $(GK3)/efi/boot/fbimg_blob.S $(B)/boot/.fbimg
+	@mkdir -p $(dir $@)
+	$(CC) -c $(if $(FASTBOOT_IMG),-DFBIMG='"$(realpath $(FASTBOOT_IMG))"') $< -o $@
 
 $(B)/boot/font_gen.h: $(GK3)/efi/boot/mkfont.py $(GK3)/efi/boot/menu.c
 	@mkdir -p $(dir $@)
@@ -101,16 +121,17 @@ $(B)/boot/menu.o: $(B)/boot/font_gen.h $(GK3)/efi/boot/menu.h
 $(B)/boot/gk3boot.o: $(GK3)/efi/boot/menu.h $(GK3)/efi/boot/logo.h
 $(B)/boot/logo.o: $(GK3)/efi/boot/logo.h
 
-$(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(B)/boot/menu.o $(B)/boot/logo.o $(LIB_OBJ) $(BOOTLIB_OBJ) $(CORE_OBJ)
+$(B)/gk3boot.so: $(B)/boot/gk3boot.o $(B)/boot/handoff.o $(B)/boot/menu.o $(B)/boot/logo.o $(B)/boot/fbimg_blob.o \
+                 $(LIB_OBJ) $(BOOTLIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
-# 第一级：版本串同 BOOT_VERSION（同一提交构建），二进制里有 ASCII 标记 "gk3boot-stage1 <版本>"（postinstall 据此校验）。
-# 只链用到的 libgk3core 目标文件（不链全部 CORE_OBJ），PE 不超过 64 KiB（check 断言）
-S1_CORE_OBJ := $(addprefix $(B)/core/,util.o gpt.o blk.o bcb.o gk3rec.o s2.o)
+# 第一级：版本串同 BOOT_VERSION（同一提交构建），二进制里有 ASCII 标记 "gk3boot-stage1 <版本> s1abi=2"（postinstall
+# 据此校验、判断 ESP 上的第一级要不要换）。只链用到的 libgk3core 目标文件（不链全部 CORE_OBJ），PE 不超过 64 KiB（check 断言）
+S1_CORE_OBJ := $(addprefix $(B)/core/,util.o gpt.o blk.o bcb.o bcab.o vab.o gk3rec.o s1.o bootimg.o)
 S1_MAX   := 65536
 $(B)/stage1/%.o: $(GK3)/efi/stage1/%.c $(LIB_HDR) $(GK3)/core/include/gk3core.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -DGK3BOOT_VERSION='"$(BOOT_VERSION)"' -DGK3S1_ABI=1 -c $< -o $@
+	$(CC) $(CFLAGS) -DGK3BOOT_VERSION='"$(BOOT_VERSION)"' -c $< -o $@
 $(B)/stage1/stage1.o: $(B)/boot/.version
 
 $(B)/gk3boot-stage1.so: $(B)/stage1/stage1.o $(LIB_OBJ) $(B)/lib/gk3disk.o $(B)/lib/gk3bli.o $(S1_CORE_OBJ)
@@ -165,8 +186,12 @@ check: $(PROGS)
 	done
 	@f=$(B)/gk3boot-stage1.efi; if [ -f $$f ]; then \
 	    n=$$(stat -c %s $$f); [ $$n -le $(S1_MAX) ] || { echo "✗ 第一级 $$n 字节，超过 $(S1_MAX)"; exit 1; }; \
-	    LC_ALL=C grep -qaF 'gk3boot-stage1 $(BOOT_VERSION)' $$f || { echo "✗ 第一级里没有标记 gk3boot-stage1 $(BOOT_VERSION)"; exit 1; }; \
-	    echo "✓ 第一级 $$n 字节（上限 $(S1_MAX)），标记 gk3boot-stage1 $(BOOT_VERSION)"; \
+	    LC_ALL=C grep -qaF 'gk3boot-stage1 $(BOOT_VERSION) s1abi=2' $$f || { echo "✗ 第一级里没有标记 gk3boot-stage1 $(BOOT_VERSION) s1abi=2"; exit 1; }; \
+	    echo "✓ 第一级 $$n 字节（上限 $(S1_MAX)），标记 gk3boot-stage1 $(BOOT_VERSION) s1abi=2"; \
+	fi
+	@f=$(B)/gk3boot.efi; if [ -f $$f ]; then \
+	    LC_ALL=C grep -qaF 'gk3boot-second s1abi=2 $(BOOT_VERSION)' $$f || { echo "✗ 第二级里没有标记 gk3boot-second s1abi=2 $(BOOT_VERSION)"; exit 1; }; \
+	    echo "✓ 第二级 $$(stat -c %s $$f) 字节，标记 gk3boot-second s1abi=2 $(BOOT_VERSION)，执行端：$$(cat $(B)/boot/.fbimg)"; \
 	fi
 
 clean:

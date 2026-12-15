@@ -66,7 +66,7 @@ void test_cmdline(void);
 void test_blk(void);
 void test_fuzz(void);
 void test_realmisc(void);
-void test_s2(void);
+void test_s1(void);
 void test_keys(void);
 void test_ecwdt(void);
 void test_smbios(void);

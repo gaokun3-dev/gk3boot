@@ -1,19 +1,23 @@
 /*
- * gk3boot.efi —— 第二级（README.md）：ESP 上的 \EFI\gk3boot\<版本>\gk3boot.efi。第一级（efi/stage1/stage1.c，固定路径
- * \EFI\gk3boot\gk3boot.efi）按 GK3 记录里的版本块选出版本目录、加载本程序。本程序只启动 Android。
+ * gk3boot.efi —— 第二级（README.md）：随 ROM 放在 boot_a / boot_b 镜像（v2 头）的 second 段里，跟内核一起走 A/B。
+ * 第一级（efi/stage1/stage1.c，ESP 上的固定路径 \EFI\gk3boot\gk3boot.efi）选槽、为未确认的槽扣 tries，从这一槽的
+ * second 段加载本程序，把选槽结果交过来（LoadOptions 的 gk3.s1* 键）。本程序只启动 Android。
  *
- *   外层（Visor 或 systemd-boot）→ 条目 gk3-android.conf → 第一级 → 本程序 → 定位本盘 → 读 misc → 选槽
- *   →（动作模式：扣 tries、写 GK3 记录，写后读回）→ 读 boot_<x> 整份、校验 SHA1(id) → 拼 cmdline → 交接给内核（handoff.c）。
+ *   外层（Visor 或 systemd-boot）→ 条目 gk3-android.conf → 第一级 → 本程序 → 定位本盘 → 读 misc →（经第一级时用它的
+ *   选槽结果，否则自己选槽）→（动作模式：必要时扣 tries、写 GK3 记录，写后读回）→ 读 boot_<x> 整份、校验 SHA1(id)
+ *   → 拼 cmdline → 交接给内核（handoff.c）。
  *
  * 两种模式：
  *   观察模式 gk3.observe=1：决策照算，"会怎么做"只记日志；不写 misc、不扣 tries、不消费 BCB（块设备包装连 write 回调都不给）；
  *     每次开机写一份 ESP 日志。
  *   动作模式（gk3.observe=0 或不带 observe）：
  *     - 选中的槽未成功 → tries−1、重算 CRC、写回 misc+0x800、读回核对（gk3_blk_write_bytes_verify）；写不进去 → fail-open；
- *       tries 用完（tries 0 且未成功 = SetSlotAsUnbootable 的状态）下次自然落到另一槽 = 自动回滚（event=fallback）；
+ *       tries 用完（tries 0 且未成功 = SetSlotAsUnbootable 的状态）下次自然落到另一槽 = 自动回滚（event=fallback）。
+ *       经第一级时它已为正常开机扣过（gk3.s1tried=1），本程序不再扣；它没扣（BCB 不为空）而这一次仍启动 Android 时本程序扣；
  *     - GK3 记录（misc+8 KiB）：boot_streak +1（开机完成由 Android 侧的 HAL 清零），回落 / 看到 BCB 记事件；
- *       写回前清掉停用的双系统字段（gk3_rec_clear_retired）；第二级版本块（384–528）原样带过，只改 last_slot
- *       （这次启动 Android 的槽，BCAB 无效时作提示槽）；写后读回，写不进去只记日志、照常启动（记录是参考信息）；
+ *       写回前清掉停用的字段（gk3_rec_clear_retired）；只改 last_slot（这次启动 Android 的槽，BCAB 无效时作提示槽）；
+ *       本版不认识的字节原样带过；版本号不是 1 的记录（以后的格式）不重建、不写；写后读回，写不进去只记日志、照常启动
+ *       （记录是参考信息）；
  *     - BCB 分派（缺省开，gk3.dispatch=0 关掉）：首跑迁移（没有迁移标记 ⇒ 清存量 BCB、只记录不执行）、
  *       按 gk3_dispatch_plan 去执行端 / 清掉 / 3 次上限；两槽都不可启动、合并中不许换槽、已确认的槽连续
  *       GK3_BOOTLOOP_THRESHOLD 次没开机完成 ⇒ 也去执行端（why=noslot / merging / bootloop）；
@@ -22,17 +26,18 @@
  *       --prompt_and_wipe_data不加它启动同一份boot_x（= recovery），BCB留给recovery处理、清除，不扣tries、不加boot_streak；
  *       同一份BCB交给recovery GK3_RECOVERY_MAX_ENTRIES次仍未清除，下一次先清BCB、进执行端菜单（why=recovery_loop）。
  *       ramdisk是旧结构或认不出来时照旧：不加这个参数，recovery类请求进执行端；
- *     - 执行端：同一个 boot_x 里的 zboot 内核 + 本目录的 fastboot.img 作 initrd（同一套交接，handoff.c），
+ *     - 执行端：同一个 boot_x 里的 zboot 内核 + 嵌在本程序里的 fastboot.img 作 initrd（同一套交接，handoff.c），
  *       cmdline 由 gk3_cmdline_fastboot 拼。执行端缺失 / 读不出 / 内核读不出 ⇒ 记日志、照常启动 Android（不消费 BCB；
  *       recovery_loop例外：入口清掉BCB、记事件，免得每次开机都走到这里）；两槽都不可启动、合并中时执行端不可用，或用户
  *       自己选了执行端（启动菜单的刷机模式、gk3.action 专用条目）⇒ fail-open；
  *       进执行端那一次不扣 tries、不加 boot_streak；bootloader / fastboot / recovery 类 BCB 进之前清掉，wipe 类留给执行端；
  *     - ESP 日志只在异常时写（正常路径对 ESP 零写入），屏幕上也不打字。
  *
- * 第一级交来的 LoadOptions 键（第一级 ABI 1，README §4.3）：gk3.s1=<第一级版本> gk3.s1abi=1 gk3.ver=<版本目录>
- * gk3.trial=0|1 [gk3.s1why=<原因>]。没有 gk3.s1 = 不经第一级（其余几个键一并不认）；值不合规时记异常日志、按缺省处理，
- * 不 fail-open。经第一级时传给 Android androidboot.gk3boot.s1 / dir（另有 trial=1、s1why）；gk3.s1why 里有 no_cur、
- * cur_load、cur_returned、pointer、scan 之一时，动作模式在 GK3 记录里追加事件 s2_fallback。
+ * 第一级交来的 LoadOptions 键（第一级 ABI 2，README §4.3，gk3_s1_parse）：gk3.s1=<第一级版本> gk3.s1abi=2
+ * gk3.s1slot=a|b gk3.s1sel=boot|bcab_invalid|noslot|merging|forced gk3.s1tried=0|1 [gk3.s1bad=<槽><原因>,…]。
+ * 没有 gk3.s1 = 不经第一级（QEMU、开发时直接启动本程序）：自己选槽、扣 tries；键不合规时记异常日志，同样按不经第一级
+ * 处理，不 fail-open。经第一级时传给 Android androidboot.gk3boot.s1；gk3.s1bad 的每一项在 GK3 记录里补记事件
+ * boot_corrupt（第一级不写记录）。
  *
  * 启动菜单（README §5.5，menu.c）：开机时按着电源键再按音量键（libgk3core 的 gk3_keys_menu 判定；电源键没按着时零等待），
  * 动作模式的正常入口在分派之前弹出：启动 Android、恢复模式、刷机模式、第三方 Recovery、其他系统、关机，只列当时走得通的项。
@@ -43,9 +48,9 @@
  * 不冷复位、不返回外层：返回或复位都会让外层再次启动我们，形成无人值守的重启循环。
  *
  * 预置 LoaderEntryOneShot（README §5.7）：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单里
- * "启动 Android"冷复位之前，试启动版本发现 boot_x 内容损坏、标失败后冷复位之前（README §5.3），以及动作模式下还在验证的
- * 开机（第一级的试启动、扣了 tries 的槽）一开始，把它写成外层这次开机写下的 LoaderEntrySelected，从那里重启或中途
- * 崩溃仍回到这个条目，不进外层的默认项；还在验证的开机由 HAL 在开机完成时删除。
+ * "启动 Android"冷复位之前，经第一级时发现 boot_x 内容损坏、标为不可启动后冷复位之前（README §5.3），以及动作模式下
+ * 还在验证的开机（扣了 tries 的槽；第一级扣的由第一级写）一开始，把它写成外层这次开机写下的 LoaderEntrySelected，
+ * 从那里重启或中途崩溃仍回到这个条目，不进外层的默认项；还在验证的开机由 HAL 在开机完成时删除。
  * 专用条目（带 gk3.action / gk3.initrd）不写：那个 ID 就是专用条目自己。预置之后在启动菜单或 fail-open 菜单里关机时
  * （含 300 秒无输入、没有 GOP），关机之前撤销（undo_oneshot）：否则下一次按电源键外层直接启动这个条目，而不是它的默认项。
  *
@@ -79,6 +84,12 @@
 #define GK3BOOT_DISPATCH_DEFAULT 1     /* 执行端与迁移早已同版发布；efi/Makefile 的 DISPATCH_DEFAULT 同值 */
 #endif
 
+/* 第一级据此认第二级（gk3_s2img_check）：标记里写明认得的第一级 ABI */
+__attribute__((used)) static const char kS2Marker[] = GK3_S2_MARKER GK3BOOT_VERSION;
+/* 执行端（efi/boot/fbimg_blob.S，构建时由 FASTBOOT_IMG 嵌入；没有嵌入时长度为 0） */
+extern const uint8_t gk3_fbimg[], gk3_fbimg_end[];
+#define FBIMG_LEN ((size_t)(gk3_fbimg_end - gk3_fbimg))
+
 #define WATCHDOG_SEC 120               /* step_header 一开始就设：哪一步卡死，固件到时复位 */
 #define WATCHDOG_CODE 0x10002          /* 0x0000–0xFFFF 留给固件 */
 #define LOG_CAP (256u * 1024u)
@@ -103,14 +114,10 @@ static struct {
     int menupick;              /* gk3.menupick：-1 = 没给 */
 } opt = {false, GK3BOOT_DISPATCH_DEFAULT, -1, -1, "", false, "", 0, false, -1};
 
-/* 第一级交来的键（README §4.3）。via = gk3.s1 给了且合规；其余几项只在 via 时有效 */
+/* 第一级交来的选槽结果（README §4.3）。via = 经第一级（ABI 2 的键齐全且合规）；i 只在 via 时有效 */
 static struct {
     bool via;
-    char s1[GK3_S2_VER_MAX + 1];      /* gk3.s1：第一级的版本 */
-    char ver[GK3_S2_VER_MAX + 1];     /* gk3.ver：第一级加载的版本目录；空 = 没给或不合规 */
-    bool trial;                       /* gk3.trial=1：这次是试启动版本 */
-    uint16_t why;                     /* gk3.s1why 的位掩码（GK3_S1W_*） */
-    char why_s[160];                  /* gk3.s1why 原文（合规时），传给 Android */
+    gk3_s1info i;
 } s1;
 
 static unsigned g_hint;                /* 生效的 hint（step_misc 定：gk3.hint > 记录里的 last_slot > a） */
@@ -186,12 +193,11 @@ static void pre_start(void)
     gk3_log_close(&g_log);
 }
 
-static void failopen_mark_trial(void);                                  /* GK3 记录一节 */
 static void __attribute__((noreturn)) failopen_menu(const char *why);    /* main 之前 */
 static void preset_oneshot(const char *before);                          /* 交接一节 */
 
-/* Android 确实无法启动时（README §5.6；可恢复的处理 —— 换槽、进执行端 —— 都已做过）：记日志并写入 ESP；试启动版本把
- * 试启动标成失败（动作模式、记录可写时）；然后显示 fail-open 菜单（上方是原因，下方是当时可用的项），由用户选择。
+/* Android 确实无法启动时（README §5.6；可恢复的处理 —— 换槽、进执行端 —— 都已做过）：记日志并写入 ESP；然后显示
+ * fail-open 菜单（上方是原因，下方是当时可用的项），由用户选择。
  * 不冷复位（除用户选择的项外）、不返回外层（返回或复位都会让外层再次启动我们，无人值守时形成重启循环），也不写
  * LoaderEntryOneShot 去别的条目。菜单里选的项再失败时回到这里、换成新的原因。 */
 static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char *stage, const char *fmt, ...)
@@ -205,9 +211,7 @@ static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char
     gk3_lg.screen = true;              /* 动作模式平时不上屏幕；失败要让人看得见 */
     log_ensure();
     gk3_logf("\n!! FAIL-OPEN at %s: %s\n", stage, why);
-    gk3_logf("gk3boot.result=fail-open stage=%s dir=%s trial=%u t=%llu ms\n", stage, s1.ver[0] ? s1.ver : "-",
-             s1.trial, MS());
-    failopen_mark_trial();
+    gk3_logf("gk3boot.result=fail-open stage=%s t=%llu ms\n", stage, MS());
     if (gk3_lg.file_failed)
         gk3_screenf("!! log file write failed: %s (log is incomplete)\n", gk3_efi_strerror(gk3_lg.file_err));
     gk3_log_sync();
@@ -247,57 +251,31 @@ static int opt_bool(const char *v)
     return (v[0] == '0' || v[0] == '1') && !v[1] ? v[0] - '0' : -1;
 }
 
-/* 第一级交来的键（README §4.3）：gk3.s1 在且合规才算经第一级，其余几个键只在这时才认。值不合规时记异常日志、
- * 按缺省处理（没有 dir、不是试启动、没有 s1why），不 fail-open：第一级的接口冻结，第二级不能因为它而起不来。 */
+/* 第一级交来的键（README §4.3，gk3_s1_parse）：齐全且合规才算经第一级。不合规时记异常日志、按不经第一级处理
+ * （自己选槽、扣 tries），不 fail-open：第二级不能因为第一级交来的键而起不来。 */
 static void parse_s1(const char *opts)
 {
-    static char v[160];
-    bool have_s1 = opt_get(opts, "gk3.s1=", v, sizeof(v));
-    if (have_s1 && gk3_s2_ver_ok(v)) {
-        s1.via = true;
-        gk3_memcpy(s1.s1, v, gk3_strlen(v) + 1);
-    } else if (have_s1) {
-        anomaly("s1: gk3.s1=%s is not a version string; treated as not loaded by the first stage", v);
-    }
-    if (!s1.via) {
-        if (opt_get(opts, "gk3.ver=", v, sizeof(v)) || opt_get(opts, "gk3.trial=", v, sizeof(v)) ||
-            opt_get(opts, "gk3.s1why=", v, sizeof(v)) || opt_get(opts, "gk3.s1abi=", v, sizeof(v)))
-            notable("s1: gk3.ver / gk3.trial / gk3.s1why / gk3.s1abi without a valid gk3.s1: ignored");
+    static const char *const bcn[] = {"", "header", "id", "kernel", "ramdisk", "dtb", "no-gk3boot", "load", "returned"};
+    gk3_err e = gk3_s1_parse(opts, &s1.i);
+    if (e == GK3_ENOENT) {
         gk3_logf("s1: not loaded by the first stage (no gk3.s1)\n");
         return;
     }
-    if (!opt_get(opts, "gk3.s1abi=", v, sizeof(v)))
-        anomaly("s1: gk3.s1abi missing (first stage %s)", s1.s1);
-    else if (str_cmp(v, "1"))
-        notable("s1: first-stage ABI %s is not 1; using the keys of ABI 1", v);
-    if (opt_get(opts, "gk3.ver=", v, sizeof(v))) {
-        if (gk3_s2_ver_ok(v))
-            gk3_memcpy(s1.ver, v, gk3_strlen(v) + 1);
-        else
-            anomaly("s1: gk3.ver=%s is not a version string; not passed to Android", v);
-    } else {
-        anomaly("s1: gk3.ver missing (first stage %s)", s1.s1);
+    if (e) {
+        anomaly("s1: the first stage's keys are not those of ABI %u (%s); selecting the slot here", GK3_S1_ABI,
+                gk3_strerror(e));
+        return;
     }
-    if (s1.ver[0] && !gk3_s2_ver_eq(s1.ver, GK3BOOT_VERSION))
-        notable("s1: loaded from the version directory %s, but this program is %s", s1.ver, GK3BOOT_VERSION);
-    if (opt_get(opts, "gk3.trial=", v, sizeof(v))) {
-        int t = opt_bool(v);
-        if (t < 0)
-            anomaly("s1: gk3.trial=%s is not 0|1; treated as 0", v);
-        s1.trial = t == 1;
-    }
-    if (opt_get(opts, "gk3.s1why=", v, sizeof(v))) {
-        uint16_t w = 0;
-        if (gk3_strlen(v) + 1 >= sizeof(v) || gk3_s1why_parse(v, &w) != GK3_OK)
-            anomaly("s1: gk3.s1why=%s is not a comma-separated list of reasons; ignored", v);
-        else
-            s1.why = w, gk3_memcpy(s1.why_s, v, gk3_strlen(v) + 1);
-    }
+    s1.via = true;
     /* 第一级到这里的耗时：通用定时器从上电起计数，与开机时间线的其他读数对照 */
     uint64_t hz = gk3_tick_hz();
-    gk3_logf("s1: first stage %s, version directory %s, trial %u, s1why %s; second stage entered at %llu ms on the "
-             "generic timer\n", s1.s1, s1.ver[0] ? s1.ver : "-", s1.trial, s1.why_s[0] ? s1.why_s : "-",
+    gk3_logf("s1: first stage %s: slot _%c (%s), tries %s; second stage entered at %llu ms on the generic timer\n",
+             s1.i.s1ver, 'a' + s1.i.slot, gk3_s1sel_name(s1.i.sel),
+             s1.i.tried ? "decremented and written by the first stage" : "not decremented by the first stage",
              hz ? (unsigned long long)(T0 / (hz / 1000 ? hz / 1000 : 1)) : 0ull);
+    for (unsigned k = 0; k < s1.i.n_bad; k++)
+        notable("s1: the first stage refused boot_%c (%s, aux %u) and marked it unbootable", 'a' + s1.i.bad[k].slot,
+                s1.i.bad[k].why < sizeof(bcn) / sizeof(bcn[0]) ? bcn[s1.i.bad[k].why] : "?", s1.i.bad[k].why);
 }
 
 static void step_header(void)
@@ -676,11 +654,9 @@ static unsigned boot_has(unsigned want)
 
 /* ------------------------------------------------------------------ 执行端 */
 
-#define FASTBOOT_IMG_MAX (16u * 1024 * 1024)   /* 预算 4 MiB（build.sh 断言）；读到离谱的大小就不用 */
-
 static struct {
     const char *why;           /* 非 NULL = 这次进执行端 */
-    void *img;                 /* fastboot.img（initrd） */
+    const void *img;           /* fastboot.img（initrd）：嵌在本程序里，不释放 */
     size_t len;
     CHAR16 *cmdline16;
 } ex;
@@ -688,8 +664,6 @@ static struct {
 /* 放掉准备好的执行端（又要改成启动 Android / recovery，或要换一个 why 重新准备） */
 static void executor_drop(void)
 {
-    if (ex.img)
-        gk3_free_pages(ex.img, ex.len);
     if (ex.cmdline16)
         gk3_free(ex.cmdline16);
     ex.img = NULL;
@@ -698,40 +672,25 @@ static void executor_drop(void)
     ex.why = NULL;
 }
 
-/* 准备执行端：读本目录的 fastboot.img、读同一个 boot_x 的内核（slot 不行就另一槽）、拼 cmdline。
+/* 准备执行端：嵌在本程序里的 fastboot.img、同一个 boot_x 的内核（slot 不行就另一槽）、拼 cmdline。
  * 只读，不写盘。成功返回 NULL；失败返回原因（调用方照常启动 Android / fail-open）。 */
 static const char *prepare_executor(const char *why, unsigned slot)
 {
     static char err[400], base[GK3_BOOT_ARGS_SIZE + GK3_BOOT_EXTRA_ARGS_SIZE + 8], out[4096], mid[37];
-    static CHAR16 path[160];
-    char pa[200];
     const char *e1;
-    EFI_STATUS st;
 
     executor_drop();
-    if (!self_li || !gk3_image_dir(self_li->FilePath, path, sizeof(path) / sizeof(path[0]) - 16))
-        return "cannot tell this loader's own directory (LoadedImage FilePath)";
-    {
-        static const CHAR16 fn[] = u"fastboot.img";
-        size_t n = gk3_strlen16(path);
-        for (size_t i = 0; i < sizeof(fn) / sizeof(fn[0]); i++)
-            path[n + i] = fn[i];
-    }
-    gk3_ucs2_to_ascii(path, sizeof(path) / sizeof(path[0]), pa, sizeof(pa));
-    uint64_t t = gk3_ticks();
-    st = gk3_file_read(self_li->DeviceHandle, path, &ex.img, &ex.len, FASTBOOT_IMG_MAX);
-    if (EFI_ERROR(st)) {
-        gk3_snprintf(err, sizeof(err), "%s: %s", pa, st == EFI_NOT_FOUND ? "not on the ESP (no executor in this "
-                     "deployment)" : gk3_efi_strerror(st));
-        return err;
-    }
+    if (!FBIMG_LEN)
+        return "this second stage was built without the executor (no FASTBOOT_IMG)";
+    ex.img = gk3_fbimg;
+    ex.len = FBIMG_LEN;
     const uint8_t *z = ex.img;
     if (ex.len < 18 || z[0] != 0x1f || z[1] != 0x8b) {
-        gk3_snprintf(err, sizeof(err), "%s: not a gzip cpio (%02x %02x, %llu bytes)", pa, z[0], z[1],
+        gk3_snprintf(err, sizeof(err), "the embedded executor is not a gzip cpio (%02x %02x, %llu bytes)", z[0], z[1],
                      (unsigned long long)ex.len);
         goto bad;
     }
-    gk3_logf("executor: %s %llu bytes [%llu.%llu ms]\n", pa, (unsigned long long)ex.len, MSF(gk3_us_since(t)));
+    gk3_logf("executor: embedded fastboot.img, %llu bytes\n", (unsigned long long)ex.len);
     /* 内核：先 slot（Android 这次本来要启动的 / active 槽），不行就另一槽（不再回落到 ESP 上的内核副本） */
     if ((e1 = have_boot(slot)) != NULL) {
         const char *e2;
@@ -765,8 +724,6 @@ static const char *prepare_executor(const char *why, unsigned slot)
     ex.why = why;
     return NULL;
 bad:
-    if (ex.img)
-        gk3_free_pages(ex.img, ex.len);
     ex.img = NULL;
     ex.len = 0;
     return err;
@@ -829,13 +786,21 @@ static const char *prepare_fox(void)
 /* ------------------------------------------------------------------ 动作模式：GK3 记录 + 分派 */
 
 static uint8_t g_rec[GK3_REC_SIZE];
-static bool g_rec_ready;               /* 动作模式里 rec_prepare 之后：g_rec 可用、misc 可写（fail-open 标试启动失败用） */
+static bool g_rec_frozen;              /* misc 里是以后格式的记录（版本号不是 1）：不重建、不写（README §3.3） */
 
 static void rec_prepare(const uint8_t *m)
 {
     const uint8_t *old = m + GK3_MISC_GK3_OFF;
     gk3_err re = gk3_rec_validate(old);
-    if (re) {
+    if (re == GK3_EVERSION) {
+        /* 以后的格式（刷回旧版 boot.img 时，旧版第二级读到的就是这种）：只在内存里用一份空记录，当作已迁移（否则分派会把
+         * 一份正常的 BCB 当存量清掉），整次开机都不写回 */
+        gk3_rec_init(g_rec);
+        gk3_rec_set_flag(g_rec, GK3_REC_F_MIGRATED, true);
+        g_rec_frozen = true;
+        notable("gk3rec: the record at 8 KiB is a newer format (version %u): not rebuilt, not written in this boot",
+                gk3_le16(old + 4));
+    } else if (re) {
         /* 不是迁移（迁移只在分派开着时由 dispatch_clear 做）：只建一份空记录，不置迁移标记 */
         gk3_rec_init(g_rec);
         gk3_logf("gk3rec: new v1 record (was: %s%s); migration marker NOT set here\n", gk3_strerror(re),
@@ -846,13 +811,10 @@ static void rec_prepare(const uint8_t *m)
     } else {
         gk3_memcpy(g_rec, old, GK3_REC_SIZE);
     }
-    g_rec_ready = true;
-    /* 第一级不是按记录直接加载的（事件 16 s2_fallback）：随这次开机写回的记录一起记下 */
-    uint32_t aux = GK3_S1W_EV_AUX(s1.why);
-    if (s1.via && aux) {
-        gk3_rec_event_add(g_rec, GK3_EV_S2_FALLBACK, 0xff, aux);
-        gk3_logf("gk3rec: event s2_fallback (aux 0x%x, gk3.s1why=%s)\n", aux, s1.why_s);
-    }
+    /* 第一级拒绝并标为不可启动的槽（gk3.s1bad）：第一级不写记录，随这次开机写回的记录一起记下 */
+    if (s1.via)
+        for (unsigned k = 0; k < s1.i.n_bad; k++)
+            gk3_rec_event_add(g_rec, GK3_EV_BOOT_CORRUPT, s1.i.bad[k].slot, s1.i.bad[k].why);
 }
 
 /* 封签、写 misc+8 KiB、读回。写之前清掉停用的双系统字段（降级期间旧 HAL 写入的请求因此作废）；
@@ -860,6 +822,10 @@ static void rec_prepare(const uint8_t *m)
 static gk3_err rec_write(const char *what)
 {
     static uint8_t back[GK3_REC_SIZE];
+    if (g_rec_frozen) {
+        gk3_logf("gk3rec: NOT written (%s): the record is a newer format\n", what);
+        return GK3_OK;
+    }
     gk3_rec_clear_retired(g_rec);
     gk3_rec_seal(g_rec);
     gk3_err e = misc_write(GK3_MISC_GK3_OFF, g_rec, GK3_REC_SIZE, back);
@@ -872,29 +838,6 @@ static gk3_err rec_write(const char *what)
     return e;
 }
 
-/* fail-open 第 2 步（README §5.6）：这次是试启动版本、动作模式、记录可写 → 把试启动标成失败（aux 4）并写回，
- * 用户选"启动 Android"复位后，第一级加载当前版本。观察模式不写 misc。 */
-static void failopen_mark_trial(void)
-{
-    if (!s1.via || !s1.trial)
-        return;
-    if (opt.observe) {
-        gk3_logf("fail-open: trial version %s; observe mode, the GK3 record is not written\n", s1.ver);
-        return;
-    }
-    if (!g_rec_ready) {
-        gk3_logf("fail-open: trial version %s, but the GK3 record was not read yet; not marked failed\n", s1.ver);
-        return;
-    }
-    if (!gk3_s1_trial_failed(g_rec, GK3_S2F_FAILOPEN)) {
-        gk3_logf("fail-open: trial version %s, but the GK3 record holds no pending trial; nothing marked\n", s1.ver);
-        return;
-    }
-    if (!rec_write("trial-failed"))
-        gk3_logf("fail-open: trial version %s marked failed (event s2_trial_failed, aux 4); the first stage loads "
-                 "the current version next time\n", s1.ver);
-}
-
 /* 启动 Android 的那一次（动作模式）：boot_streak +1、ok_streak、回落事件、分派关时的 BCB 记录。bcb_done = 这份 BCB
  * 已被分派处理（清掉了），不再按"看到但没消费"记 */
 static void rec_android(const uint8_t *m, const gk3_bcb_info *bi, const gk3_sel *s, bool bcb_done)
@@ -905,15 +848,8 @@ static void rec_android(const uint8_t *m, const gk3_bcb_info *bi, const gk3_sel 
     gk3_rec_set_ok_streak(g_rec, confirmed ? (uint8_t)(ok == 255 ? 255 : ok + 1) : 0);
     uint8_t streak = gk3_rec_inc_boot_streak(g_rec);
     gk3_snprintf(g_streak, sizeof(g_streak), "%u", streak);
-    /* last_slot：这次启动 Android 的槽，下次 BCAB 无效时作提示槽。版本块不在时随之建一个空块 */
-    {
-        gk3_s2rec v;
-        gk3_rec_s2_get(g_rec, &v);
-        if (!v.present)
-            v.trial_slot = GK3_S2_SLOT_ANY;
-        v.last_slot = (uint8_t)(g_slot + 1);
-        gk3_rec_s2_put(g_rec, &v);
-    }
+    /* last_slot：这次启动 Android 的槽，下次 BCAB 无效时作提示槽（第一级用同样的规则）。版本块不在时随之建一个 */
+    gk3_rec_set_last_slot(g_rec, (uint8_t)(g_slot + 1));
 
     /* 回落：只在"进入回落"的那一次记事件、写 ESP 日志（之后 active 槽一直是那个 tries 0 的槽，每次都会算成回落） */
     bool fb = opt.force_slot < 0 && s->kind == GK3_SEL_BOOT && s->fallback;
@@ -1033,7 +969,7 @@ static void commit_recovery(const gk3_bcb_info *bi, const gk3_disp_plan *dp)
 /* ------------------------------------------------------------------ 2''. 启动菜单（README §5.5）
  *
  * 只列这一次真的走得通的项，只在菜单要显示时才算：recovery 要选中槽的 boot_x 带 recovery，刷机模式要
- * 本版本目录里有执行端、且至少一个槽的 boot_x 可用，第三方 Recovery 要 \EFI\gk3recovery\ramdisk.img 在、且选中槽的
+ * 本程序带执行端、且至少一个槽的 boot_x 可用，第三方 Recovery 要 \EFI\gk3recovery\ramdisk.img 在、且选中槽的
  * boot_x 可用，其他系统要外层的 LoaderFeatures 有 CONFIG_TIMEOUT_ONE_SHOT。菜单里等人选，期间看门狗关着
  * （gk3_menu_run 关），选完重设。 */
 #define FOX_INITRD "EFI/gk3recovery/ramdisk.img"     /* 第三方 Recovery 的固定位置（README §5.8） */
@@ -1044,14 +980,7 @@ static bool g_menu_drawn;              /* 本次运行画过菜单：交给 Andr
 
 static bool executor_present(void)
 {
-    static CHAR16 path[160];
-    static const CHAR16 fn[] = u"fastboot.img";
-    if (!self_li || !gk3_image_dir(self_li->FilePath, path, sizeof(path) / sizeof(path[0]) - 16))
-        return false;
-    size_t n = gk3_strlen16(path);
-    for (size_t i = 0; i < sizeof(fn) / sizeof(fn[0]); i++)
-        path[n + i] = fn[i];
-    return !EFI_ERROR(gk3_file_exists(self_li->DeviceHandle, path));
+    return FBIMG_LEN > 0;
 }
 
 static unsigned menu_items(void)
@@ -1207,15 +1136,15 @@ static void would_check_boot(const gk3_sel *s)
         gk3_logf("would (action): boot_%c read error (%s): fail-open, slot NOT marked unbootable\n", 'a' + s->slot, e);
     else
         gk3_logf("would (action): boot_%c content error (%s): %s (NOT done)\n", 'a' + s->slot, e,
-                 s1.via && s1.trial ? "mark the trial version failed (aux 7) and restart, BCAB untouched"
-                                    : "mark it unbootable (event boot_corrupt), select the slot again");
+                 s1.via ? "mark it unbootable (event boot_corrupt) and restart, the first stage selects again"
+                        : "mark it unbootable (event boot_corrupt), select the slot again");
 }
 
 /* 动作模式、不强制槽、不是第三方 recovery：选中槽的 boot_x 先整份读进来（step_boot 复用这份缓存）。
  *   读取错误：不标记、不换槽，fail-open —— 可能只是这一次的故障，BCAB 里的标记却是持久的；
- *   内容错误、这次是试启动版本：不写 BCAB（新第二级若判断有误，第一级回到当前版本也撤不回 BCAB 里的标记），
- *     把试启动标成失败并写回、预置 OneShot 后冷复位，由第一级加载当前版本、按同样的规则重新判断；写不进去就 fail-open；
- *   内容错误：记事件 boot_corrupt、在 BCAB 副本里把这一槽标成不可启动（SetSlotAsUnbootable）、重新选槽，
+ *   内容错误、经第一级：本程序就来自这一槽，不在这里换槽 —— 记事件 boot_corrupt、标成不可启动、写 BCAB 与记录、
+ *     预置 OneShot 后冷复位，由第一级重新选槽、加载另一槽自己的第二级；写不进去就 fail-open；
+ *   内容错误、不经第一级：记事件 boot_corrupt、在 BCAB 副本里把这一槽标成不可启动（SetSlotAsUnbootable）、重新选槽，
  *     要写 BCAB（即使没扣 tries）。另一槽也是内容错误 → 同样标不可启动，按"两槽都不可启动"处理；
  *     另一槽是读取错误 → 不标，照常往下走（写 BCAB 后 step_boot 再读，仍失败则 fail-open）。 */
 static void check_boot(uint8_t *copy, uint8_t merge, gk3_sel *s)
@@ -1229,17 +1158,22 @@ static void check_boot(uint8_t *copy, uint8_t merge, gk3_sel *s)
     unsigned bad = s->slot;
     if (boot.read_err)
         fail_open("boot", "%s (read error: slot _%c NOT marked unbootable)", e, 'a' + bad);
-    if (s1.via && s1.trial) {
-        notable("boot_%c content error (%s) seen by the trial version %s: BCAB NOT written; marking the trial failed "
-                "(aux 7) and restarting so that the current version decides", 'a' + bad, e, s1.ver[0] ? s1.ver : "?");
-        if (!gk3_s1_trial_failed(g_rec, GK3_S2F_BOOT_CORRUPT))
-            fail_open("boot", "%s (trial version, but the GK3 record holds no pending trial to mark failed)", e);
-        if (rec_write("trial-failed"))
-            fail_open("boot", "%s (trial version, and marking the trial failed could not be written)", e);
+    if (s1.via) {
+        static uint8_t bback[32];
+        gk3_rec_event_add(g_rec, GK3_EV_BOOT_CORRUPT, (uint8_t)bad, boot.bad);
+        gk3_bcab_set_unbootable(copy, bad);
+        gk3_err we = misc_write(GK3_MISC_BCAB_OFF, copy, 32, bback);
+        if (!we && gk3_bcab_validate(bback))
+            we = GK3_ECRC;
+        if (we)
+            fail_open("boot", "%s (marking _%c unbootable could not be written: %s)", e, 'a' + bad, gk3_strerror(we));
+        notable("boot_%c content error (%s): _%c marked unbootable, event boot_corrupt (aux %u); restarting so that "
+                "the first stage selects the slot again", 'a' + bad, e, 'a' + bad, boot.bad);
+        rec_write("boot-corrupt");
         /* 这次开机外层读到 OneShot 时已把它删了（这次可能就是按它进来的）：不预置的话复位后外层启动它的默认项，默认项
-         * 是别的系统时，Android 要等用户手动选择才会由当前版本重新判断（README §5.3、§5.7） */
+         * 是别的系统时，Android 要等用户手动选择（README §5.3、§5.7） */
         preset_oneshot("the restart");
-        gk3_logf("gk3boot.result=trial-failed t=%llu ms; ResetSystem(EfiResetCold)\n", MS());
+        gk3_logf("gk3boot.result=boot-corrupt t=%llu ms; ResetSystem(EfiResetCold)\n", MS());
         gk3_log_close(&g_log);
         gk3_rt->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
         for (;;)
@@ -1268,6 +1202,55 @@ static void check_boot(uint8_t *copy, uint8_t merge, gk3_sel *s)
 }
 
 /* ------------------------------------------------------------------ 2'. step_misc */
+
+static bool g_s1_tried;                /* 第一级已为选中的槽扣过 tries、写回 BCAB、预置了 OneShot（gk3.s1tried=1） */
+
+/* 经第一级：用它的选槽结果，不再调用 gk3_select_slot（第一级扣过 tries 之后再选，tries 到 0 的槽会被换掉）。
+ * active 与回落仍按 BCAB 算。第一级没扣、这一槽未标成功时照 gk3_select_slot 的做法在 bc 上扣一次（第一级只在 BCB
+ * 为空时扣：BCB 被清掉、改为启动 Android 的那几种在这里补上；进 recovery、执行端的那一次不写 bc，等于没扣）。
+ * 扣过的槽 decremented 为 true（ok_streak 与 bootloop 的判断照旧把它当作未确认槽的尝试）。 */
+static void s1_selection(uint8_t *bc, gk3_sel *s)
+{
+    gk3_sel t;
+    gk3_memset(s, 0, sizeof(*s));
+    gk3_s1_select(bc, g_hint, GK3_MERGE_NONE, false, &t);      /* 只为 active */
+    s->active = t.kind == GK3_SEL_BCAB_INVALID ? s1.i.slot : t.active;
+    s->slot = s1.i.slot;
+    s->bcab_err = t.bcab_err;
+    switch (s1.i.sel) {
+    case GK3_S1SEL_BCAB_INVALID:
+        s->kind = GK3_SEL_BCAB_INVALID;
+        return;
+    case GK3_S1SEL_NOSLOT:
+        s->kind = GK3_SEL_NOSLOT;
+        return;
+    case GK3_S1SEL_MERGING:
+        s->kind = GK3_SEL_MERGING;
+        return;
+    case GK3_S1SEL_FORCED:
+        s->kind = GK3_SEL_BOOT;                                /* gk3.slot 照旧由 opt.force_slot 处理：不扣、不写 */
+        return;
+    default:
+        break;
+    }
+    if (t.kind == GK3_SEL_BCAB_INVALID) {
+        /* 第一级选的时候 BCAB 还有效，现在读到的无效：不在无效的 BCAB 上扣，按 BCAB 无效处理 */
+        s->kind = GK3_SEL_BCAB_INVALID;
+        return;
+    }
+    s->kind = GK3_SEL_BOOT;
+    s->fallback = s->slot != s->active;
+    if (s1.i.tried) {
+        gk3_slot_info si;
+        gk3_bcab_get_slot(bc, s->slot, &si);
+        g_s1_tried = true;
+        s->decremented = true;
+        s->tries_before = (uint8_t)(si.tries + 1);
+        s->tries_after = si.tries;
+        return;
+    }
+    s->decremented = gk3_bcab_mark_attempt(bc, s->slot, &s->tries_before, &s->tries_after);
+}
 
 static void step_misc(void)
 {
@@ -1299,22 +1282,15 @@ static void step_misc(void)
     else
         gk3_logf("gk3rec: valid%s boot_streak=%u ok_streak=%u flags=0x%x\n", migrated ? " migrated" : " not-migrated",
                  gk3_rec_boot_streak(rec), gk3_rec_ok_streak(rec), gk3_rec_flags(rec));
-    /* 第二级版本块（第一级的事，这里只读）：last_slot 作 BCAB 无效时的提示槽 */
-    gk3_s2rec s2;
-    if (re)
-        gk3_memset(&s2, 0, sizeof(s2));
-    else
-        gk3_rec_s2_get(rec, &s2);
-    if (s2.present)
-        gk3_logf("gk3rec: s2 cur=%s trial=%s state=%u left=%u last_slot=%u\n", s2.cur_ver[0] ? s2.cur_ver : "-",
-                 s2.trial_ver[0] ? s2.trial_ver : "-", s2.trial_state, s2.trial_left, s2.last_slot);
+    /* last_slot 作 BCAB 无效时的提示槽（第一级用同样的规则） */
+    uint8_t last = re ? 0 : gk3_rec_last_slot(rec);
     if (opt.hint >= 0)
         g_hint = (unsigned)opt.hint;
-    else if (s2.last_slot)
-        g_hint = s2.last_slot - 1u;
+    else if (last)
+        g_hint = last - 1u;
     else
         g_hint = 0;
-    gk3_logf("hint: _%c (%s)\n", 'a' + g_hint, opt.hint >= 0 ? "gk3.hint" : s2.last_slot ? "last_slot" : "default");
+    gk3_logf("hint: _%c (%s)\n", 'a' + g_hint, opt.hint >= 0 ? "gk3.hint" : last ? "last_slot" : "default");
     if (opt.observe) {
         if (opt.action[0])
             gk3_logf("would (action): gk3.action=%s -> executor (NOT done)\n", opt.action);
@@ -1348,8 +1324,12 @@ static void step_misc(void)
     static uint8_t copy[32], back[32];
     gk3_sel s;
     gk3_memcpy(copy, bc, 32);
-    gk3_select_slot(copy, g_hint, merge, &s);
-    gk3_logf("decision: %s slot=_%c active=_%c fallback=%u\n", selk[s.kind], 'a' + s.slot, 'a' + s.active, s.fallback);
+    if (s1.via)
+        s1_selection(copy, &s);
+    else
+        gk3_select_slot(copy, g_hint, merge, &s);
+    gk3_logf("decision: %s slot=_%c active=_%c fallback=%u%s\n", selk[s.kind], 'a' + s.slot, 'a' + s.active,
+             s.fallback, s1.via ? " (from the first stage)" : "");
     if (opt.observe) {
         if (s.decremented) {
             hex_str(copy, 32, hx, sizeof(hx));
@@ -1568,7 +1548,7 @@ static void step_misc(void)
     if (!opt.observe) {
         /* 1) 扣 tries、check_boot 的不可启动标记：写 → Flush → 读回比对；写不进去就不启动这一槽
          *    （没扣到 tries 的未确认槽可能一直起不来） */
-        if ((s.decremented || g_bcab_dirty) && opt.force_slot < 0) {
+        if (((s.decremented && !g_s1_tried) || g_bcab_dirty) && opt.force_slot < 0) {
             gk3_err e = misc_write(GK3_MISC_BCAB_OFF, copy, 32, back);
             if (!e && gk3_bcab_validate(back))
                 e = GK3_ECRC;
@@ -1592,6 +1572,7 @@ static void step_misc(void)
                          'a' + s.slot, 'a' + (s.slot ^ 1));
         } else {
             gk3_logf("misc: BCAB not written (%s)\n", opt.force_slot >= 0 ? "forced slot"
+                                                      : g_s1_tried ? "the first stage already decremented the tries"
                                                       : s.kind == GK3_SEL_BOOT ? "slot already successful"
                                                                                : "BCAB invalid");
         }
@@ -1615,18 +1596,16 @@ static CHAR16 *g_cmdline16;
 static void step_cmdline(void)
 {
     static char base[GK3_BOOT_ARGS_SIZE + GK3_BOOT_EXTRA_ARGS_SIZE + 8], out[4096];
-    /* 经第一级时多 s1 / dir，试启动另有 trial，第一级不是按记录直接加载时另有 s1why */
+    /* 经第一级时多 s1；带执行端时多 executor（HAL 据此决定"重启到 Fastboot"能不能用） */
     gk3_android_args a = {
         .slot = g_slot,
         .bootloader = "gk3boot-" GK3BOOT_VERSION,
         .event = g_event,
-        .s1 = s1.via ? s1.s1 : NULL,
-        .dir = s1.via && s1.ver[0] ? s1.ver : NULL,
-        .trial = s1.via && s1.trial,
-        .s1why = s1.via && s1.why_s[0] ? s1.why_s : NULL,
+        .s1 = s1.via ? s1.i.s1ver : NULL,
         .mode = opt.observe ? "observe" : "action",
         .streak = !opt.observe && g_streak[0] ? g_streak : NULL,
         .dispatch = !opt.observe && opt.dispatch ? "1" : NULL,
+        .executor = executor_present(),
         .serialno = g_serial[0] ? g_serial : NULL,
     };
     long bn = gk3_bootimg_cmdline(&boot.b, base, sizeof(base));
@@ -1704,6 +1683,20 @@ static void preset_oneshot(const char *before)
     else
         gk3_logf("oneshot: LoaderEntryOneShot=%s (LoaderEntrySelected) written before %s (read back OK)\n", sel,
                  before);
+}
+
+/* 第一级扣了 tries 时已把 LoaderEntryOneShot 预置成 LoaderEntrySelected（gk3.s1tried=1）：值还是它就记进 g_oneshot，
+ * 在 gk3boot 的菜单或 fail-open 菜单里关机时照样撤销，之后的 preset_oneshot 也不再重写 */
+static void adopt_s1_oneshot(void)
+{
+    static char sel[96], cur[96];
+    if (EFI_ERROR(gk3_bli_get(u"LoaderEntrySelected", sel, sizeof(sel))) || !sel[0] ||
+        EFI_ERROR(gk3_bli_get(u"LoaderEntryOneShot", cur, sizeof(cur))) || str_cmp(cur, sel)) {
+        gk3_logf("oneshot: the first stage decremented the tries but LoaderEntryOneShot is not LoaderEntrySelected\n");
+        return;
+    }
+    gk3_memcpy(g_oneshot, sel, sizeof(g_oneshot));
+    gk3_logf("oneshot: LoaderEntryOneShot=%s written by the first stage (the slot is still being verified)\n", sel);
 }
 
 /* 按选好的（ex.why：执行端；g_fox：第三方 recovery；g_recovery：boot_x 里的 recovery；否则 Android）交接。
@@ -1887,11 +1880,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     gk3_log_init(LOG_CAP);
     gk3_lg.screen = false;      /* 模式定下来之前先不上屏幕（动作模式整个正常路径都不上） */
     step_header();
-    if (!opt.observe && s1.via && s1.trial)
-        /* README §5.7：试启动版本自己卡死（看门狗复位）、复位，或交给的 Android 在开机完成之前崩溃，外层都要回到这个条目，
-         * 第一级才会扣次数、用完后回退。尽早写（画 Logo 之前）：之前还没覆盖到的只有第一级 StartImage 到这里的一段。
-         * 开机完成时由 HAL 删除 */
-        preset_oneshot("the rest of this boot (trial version)");
+    if (!opt.observe && s1.via && s1.i.tried)
+        adopt_s1_oneshot();     /* README §5.7：第一级已预置；这里只记下，关机时好撤销 */
     if (!opt.observe)           /* 观察模式在屏幕上打诊断文字，不画 */
         gk3_logo_draw("at start");  /* 外层的菜单或文字换回固件的开机 Logo，一直留到 Android 的开机动画 */
     g_menu = menu_wanted();     /* step_header 之后、step_serial 之前 */

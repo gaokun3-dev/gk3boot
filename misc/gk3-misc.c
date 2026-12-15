@@ -6,17 +6,16 @@
  *   gk3-misc bootimg <boot.img>                 解析头、复算 SHA1(id)、打印 cmdline
  *
  * 安装器：
- *   gk3-misc init <misc 分区或镜像> [--slot a|b] [--s2ver <版本串>]
+ *   gk3-misc init <misc 分区或镜像> [--slot a|b]
  *     安装器清零 misc 之后写的就是这个状态（安装器用 libgk3core 的 gk3_misc_build_install）。只写三处、其余字节不碰：
  *       0      BCB 2048 字节清零（迁移标记的前提：标记的意思是"这之前的 BCB 都已清掉"）
  *       2048   bootloader_control = gk3_bcab_init_install：目标槽 priority 15 / tries 6 / 未成功，另一槽 0 / 0
  *              （新装机器的另一槽没有 system，LP 里那一槽是陈旧元数据）
  *       8192   GK3 记录 v1：gk3_rec_init + gk3_rec_migrate(全零 BCB, GK3_DISPATCH_VER)（= 入口首跑迁移在空 BCB 上做的那一步，
- *              事件环里一条 migrated）；--s2ver 时再写第二级版本块：cur_ver = 安装器装入的 EFI/gk3boot/<版本串>/，
- *              没有试启动（trial_slot 0xFF）。
+ *              事件环里一条 migrated）。
  *     写完 fsync，再【绕过页缓存】读回 64 KiB 逐字节比对（块设备上 O_DIRECT；不支持时退回普通读并说一声），
  *     并用 gk3_bcab_validate / gk3_rec_validate 复核。stdout 一行
- *       MISCINIT slot=a s2ver=<版本串|-> bcab=<32 字节 hex> rec_crc=<8 hex> rest=zero|nonzero direct=yes|no
+ *       MISCINIT slot=a bcab=<32 字节 hex> rec_crc=<8 hex> rest=zero|nonzero direct=yes|no
  *     rest：2080–8192 与 10240–65536 是不是全零（安装器先整块清零，所以应为 zero；只报告不判死）。
  *     退出码：0 成功；1 写 / 读回 / 复核失败；2 用法 / 打不开 / 小于 64 KiB。
  */
@@ -102,22 +101,12 @@ static int dump(const unsigned char *m, size_t n)
         const unsigned char *r = m + GK3_MISC_GK3_OFF;
         gk3_event ev[GK3_EV_N];
         uint32_t k = gk3_rec_events(r, ev, GK3_EV_N);
-        gk3_s2rec s2;
+        static const char *const ls[] = {"unknown", "_a", "_b"};
         char cmd[33];
         gk3_rec_migrated_command(r, cmd);
         printf("GK3      valid  migrated=%u boot_streak=%u dispatch_count=%u migrated_command=\"%s\"\n",
                gk3_rec_migrated(r), gk3_rec_boot_streak(r), gk3_rec_dispatch_count(r), cmd);
-        gk3_rec_s2_get(r, &s2);
-        if (!s2.present) {
-            printf("         s2: no version block (offset %u)\n", GK3_REC_S2_OFF);
-        } else {
-            static const char *const st[] = {"none", "pending", "failed"};
-            static const char *const ls[] = {"unknown", "_a", "_b"};
-            printf("         s2: cur_ver=\"%s\" trial_state=%s trial_ver=\"%s\" trial_left=%u trial_slot=%s "
-                   "req_id=%016llx last_slot=%s\n", s2.cur_ver, st[s2.trial_state], s2.trial_ver, s2.trial_left,
-                   s2.trial_slot == 0 ? "_a" : s2.trial_slot == 1 ? "_b" : "any", (unsigned long long)s2.req_id,
-                   ls[s2.last_slot]);
-        }
+        printf("         last_slot=%s\n", ls[gk3_rec_last_slot(r)]);
         for (uint32_t i = 0; i < k && i < GK3_EV_N; i++)
             printf("         #%u %s slot=%u aux=%u%s\n", ev[i].seq, gk3_ev_name((gk3_ev_code)ev[i].code), ev[i].slot,
                    ev[i].aux, ev[i].flags & GK3_EVF_NOTIFIED ? " (notified)" : "");
@@ -245,18 +234,11 @@ static int init_misc(int argc, char **argv)
 {
     const char *path = argv[2];
     unsigned slot = 0;
-    const char *s2ver = NULL;
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "--slot") && i + 1 < argc && (!strcmp(argv[i + 1], "a") || !strcmp(argv[i + 1], "b")))
             slot = argv[++i][0] == 'b';
-        else if (!strcmp(argv[i], "--s2ver") && i + 1 < argc) {
-            s2ver = argv[++i];
-            if (!gk3_s2_ver_ok(s2ver))
-                return fprintf(stderr, "--s2ver %s: not a usable version string ([A-Za-z0-9._+-], 1-63 characters, "
-                                       "not a reserved name under EFI/gk3boot/)\n", s2ver), 2;
-        } else
-            return fprintf(stderr, "usage: gk3-misc init <misc partition or image> [--slot a|b] [--s2ver VERSION]\n"),
-                   2;
+        else
+            return fprintf(stderr, "usage: gk3-misc init <misc partition or image> [--slot a|b]\n"), 2;
     }
 
     int fd = open(path, O_RDWR);
@@ -272,7 +254,7 @@ static int init_misc(int argc, char **argv)
 
     /* 0–2080：BCB 清零 + BCAB；8192–10240：GK3 记录（组装规则在 libgk3core，Windows 安装器用同一个函数） */
     unsigned char head[GK3_MISC_INIT_HEAD_SIZE], rec[GK3_REC_SIZE];
-    if (gk3_misc_build_install(head, rec, slot, s2ver)) {
+    if (gk3_misc_build_install(head, rec, slot)) {
         fprintf(stderr, "internal error: the generated BCAB / GK3 record does not validate\n");
         close(fd);
         return 1;
@@ -323,7 +305,7 @@ static int init_misc(int argc, char **argv)
         free(m);
         return 1;
     }
-    printf("MISCINIT slot=%c s2ver=%s bcab=", 'a' + slot, s2ver ? s2ver : "-");
+    printf("MISCINIT slot=%c bcab=", 'a' + slot);
     for (unsigned i = 0; i < GK3_MISC_BCAB_SIZE; i++)
         printf("%02x", m[GK3_MISC_BCAB_OFF + i]);
     printf(" rec_crc=%02x%02x%02x%02x rest=%s direct=%s\n", m[GK3_MISC_GK3_OFF + GK3_REC_SIZE - 1],

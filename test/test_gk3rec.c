@@ -94,7 +94,8 @@ void test_gk3rec(void)
     CHECK_EQ(gk3_rec_validate(rec), GK3_ERANGE);
     CHECK_STR(gk3_ev_name(GK3_EV_WIPE_FAILED), "wipe_failed");
 
-    /* 停用的字段（旧 HAL 降级期间可能写入的双系统请求）：只清 flags bit2、21、22、360、361，别的字节一个不动 */
+    /* 停用的字段（旧 HAL 降级期间可能写入的双系统请求；第二级版本块里以前的试启动与当前版本）：只清 flags bit2、21、22、
+     * 360、361、389–527，别的字节一个不动 */
     {
         uint8_t z[GK3_REC_SIZE];
         bool same = true;
@@ -106,10 +107,15 @@ void test_gk3rec(void)
         gk3_rec_clear_retired(rec);
         CHECK(rec[21] == 0 && rec[22] == 0 && rec[360] == 0 && rec[361] == 0 && gk3_le32(rec + 8) == 0xfffffffbu,
               "next_kind、next_slot、set_default、default_os 清零，flags 只清 bit2");
-        for (unsigned i = 0; i < GK3_REC_SIZE; i++)
-            if (i != 8 && i != 21 && i != 22 && i != 360 && i != 361 && rec[i] != z[i])
+        for (unsigned i = 389; i < 528; i++)
+            if (rec[i])
                 same = false;
-        CHECK(same, "其余字节（含 CRC）一个不动：不封签");
+        CHECK(same, "389–527 清零");
+        same = true;
+        for (unsigned i = 0; i < GK3_REC_SIZE; i++)
+            if (i != 8 && i != 21 && i != 22 && i != 360 && i != 361 && !(i >= 389 && i < 528) && rec[i] != z[i])
+                same = false;
+        CHECK(same, "其余字节（含 CRC、528 的 last_slot）一个不动：不封签");
         /* 旧 HAL（0.3.0）写入的样子，按 0.3.0 的布局直接写字节：next_kind 3 = windows、set_default 1 = windows、
          * default_os 2 = windows、flags bit2 = clean_poweroff */
         gk3_rec_init(rec);
