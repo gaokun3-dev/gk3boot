@@ -43,7 +43,7 @@
  * 动作模式的正常入口在分派之前弹出：启动 Android、恢复模式、刷机模式、第三方 Recovery、其他系统、关机，只列当时走得通的项。
  *
  * fail-open（README §5.6）：可恢复的处理（换槽、进执行端）都做过之后仍无法启动 Android（执行端不可用、boot_x 无法使用、交接
- * 返回、选项不合法、未找到盘等）→ 写 ESP 日志；试启动版本把试启动标成失败（动作模式）→ fail-open 菜单：上方是原因，下方是
+ * 返回、选项不合法、未找到盘等）→ 写 ESP 日志 → fail-open 菜单：上方是原因，下方是
  * 当时可用的项（"启动 Android" = 冷复位重试）。菜单连续 300 秒没有输入就关机；没有 GOP 时 60 秒后关机。除了用户选的项，
  * 不冷复位、不返回外层：返回或复位都会让外层再次启动我们，形成无人值守的重启循环。
  *
@@ -1009,8 +1009,8 @@ static unsigned menu_items(void)
 /* 关机之前撤销这次运行预置的 LoaderEntryOneShot（README §5.7）：预置之后（含还在验证的开机一开始写的那一份）在启动
  * 菜单或 fail-open 菜单里关机（含 300 秒无输入、没有 GOP 时 60 秒后）时它还留着，下一次按电源键外层就直接启动这个条目，而不是它的默认项。仍是这次写下的值
  * （= LoaderEntrySelected）才删，否则是别人写的，不动；规则同执行端的 --clear-oneshot。删不掉只记
- * 异常，照常关机。冷复位（"启动 Android"、"其他系统"、试启动标失败后）不撤销：复位后外层读到它就删除，重试与试启动
- * 标失败后要回到的正是这个条目。 */
+ * 异常，照常关机。冷复位（"启动 Android"、"其他系统"、boot_x 内容损坏标为不可启动后）不撤销：复位后外层读到它就
+ * 删除，重试与第一级重新选槽要回到的正是这个条目。 */
 static void undo_oneshot(void)
 {
     static char cur[96];
@@ -1634,8 +1634,8 @@ static void step_cmdline(void)
 /* ------------------------------------------------------------------ 5. 交接与 fail-open 菜单 */
 
 /* README §5.7：交给 boot_x 里的 recovery、执行端、第三方 Recovery 之前，fail-open 菜单的"启动 Android"冷复位之前，
- * 试启动版本发现 boot_x 内容损坏后冷复位之前（check_boot），以及动作模式下还在验证的开机（第一级
- * 的试启动，选项解析完就写；扣了选中槽的 tries，写完 BCAB 就写；开机完成时由 HAL 删除），把 LoaderEntryOneShot 写成
+ * 发现 boot_x 内容损坏、标为不可启动后冷复位之前（check_boot），以及动作模式下还在验证的开机（扣了选中槽的 tries，
+ * 写完 BCAB 就写；第一级已扣过时它已预置，这里由 adopt_s1_oneshot 记下；开机完成时由 HAL 删除），把 LoaderEntryOneShot 写成
  * 外层这次开机写下的 LoaderEntrySelected（只用标准变量与外层自己给的 ID）。从那里重启仍回到这个条目，不进外层的默认项
  * （可能是别的系统，例如恢复出厂设置之后）。外层读到 OneShot 就删，所以每次开机都要写；同一次运行里已经写过、值还在
  * 时不再写（省一次 NV 写入）。
@@ -1760,8 +1760,7 @@ static void __attribute__((noreturn)) boot_selected(void)
     fail_open("handoff", "%s: %s", stage, gk3_efi_strerror(r));
 }
 
-/* fail-open 菜单里选了"启动 Android"：重试 —— 预置 OneShot（README §5.7）后冷复位，外层再走一遍这个条目（试启动已标失败时
- * 第一级改加载当前版本） */
+/* fail-open 菜单里选了"启动 Android"：重试 —— 预置 OneShot（README §5.7）后冷复位，外层再走一遍这个条目 */
 static void __attribute__((noreturn)) retry_android(void)
 {
     preset_oneshot("the retry");
