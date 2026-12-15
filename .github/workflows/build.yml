@@ -1,7 +1,7 @@
-# Every push: host tests (make check) and gk3boot.efi (second stage), gk3boot-stage1.efi
-# (first stage) and fastboot.img built natively on arm64 with scripts/build-prebuilt.sh.
-# A v* tag also publishes a release with gk3boot.efi, gk3boot-stage1.efi, fastboot.img,
-# version, commit (the commit they were built from) and SHA256SUMS, which the ROM build
+# Every push: host tests (make check) and gk3boot.efi (second stage, with the fastboot.img
+# executor embedded) and gk3boot-stage1.efi (first stage) built natively on arm64 with
+# scripts/build-prebuilt.sh. A v* tag also publishes a release with gk3boot.efi,
+# gk3boot-stage1.efi, version, commit (the commit they were built from) and SHA256SUMS, which the ROM build
 # pins by version, commit and sha256 (README §8.4, §8.5).
 name: build
 
@@ -57,7 +57,6 @@ jobs:
           path: |
             ${{ runner.temp }}/gk3boot/gk3boot.efi
             ${{ runner.temp }}/gk3boot/gk3boot-stage1.efi
-            ${{ runner.temp }}/gk3boot/fastboot.img
             ${{ runner.temp }}/gk3boot/version
             ${{ runner.temp }}/gk3boot/commit
           if-no-files-found: error
@@ -85,10 +84,10 @@ jobs:
           v=$(head -n 1 version)
           [ "v$v" = "$TAG" ] || { echo "::error::version $v does not match the tag $TAG"; exit 1; }
           [ "$(cat commit)" = "$GITHUB_SHA" ] || { echo "::error::built from $(cat commit), not $GITHUB_SHA"; exit 1; }
-          sha256sum gk3boot.efi gk3boot-stage1.efi fastboot.img version commit > SHA256SUMS
+          sha256sum gk3boot.efi gk3boot-stage1.efi version commit > SHA256SUMS
           cat SHA256SUMS
           flags=(--verify-tag --title "gk3boot $v"
                  --notes "Built by CI from $GITHUB_SHA. SHA-256 sums are in SHA256SUMS.")
           [[ "$v" == *-* ]] && flags+=(--prerelease)
-          gh release create "$TAG" gk3boot.efi gk3boot-stage1.efi fastboot.img version commit SHA256SUMS \
+          gh release create "$TAG" gk3boot.efi gk3boot-stage1.efi version commit SHA256SUMS \
             -R "$GITHUB_REPOSITORY" "${flags[@]}"
