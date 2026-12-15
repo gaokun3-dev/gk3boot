@@ -95,9 +95,9 @@ efi        /EFI/gk3boot/gk3boot.efi
 
 旧布局指ROM 1.0.0的ESP：直连条目`<machine-id>-android-{a,b}.conf`与内核副本`/<machine-id>/android/slot_{a,b}/`、`loader.conf`里的`default *-android-<x>.conf`，以及旧版安装器写的救援条目。ROM 1.0.0的HAL部署gk3boot时另有两槽的入口条目`gk3boot-android-{a,b}.conf`（也可能带启动计数`+N`，或是暂存的`.conf.staged`），指向版本目录`EFI/gk3boot/<版本>/`里的`gk3boot.efi`（同一目录另有`fastboot.img`），以及上一版的条目`gk3prev-android-{a,b}.conf`与执行端条目`gk3boot-tools.conf`。
 
-- OTA的postinstall（设备树`bin/gaokun3-ota-postinstall.sh`）在旧布局上先同步目标槽的内核副本，以及直连条目与救援条目的`options`；再写入第一级与`gk3-android.conf`；最后把两槽的旧入口条目改写成指向第一级：保留`title`、`sort-key`与`options`，去掉启动计数与`version`行，某槽没有旧入口条目时新建一份。暂存条目删除，上一版条目与执行端条目不动。此后开机经第一级从新槽boot镜像的second段加载第二级。
+- OTA的postinstall（设备树`bin/gaokun3-ota-postinstall.sh`）在旧布局上先同步目标槽的内核副本，以及直连条目与救援条目的`options`；再写入第一级与`gk3-android.conf`；最后把目标槽的旧入口条目改写成指向第一级：保留`title`、`sort-key`与`options`，去掉启动计数与`version`行，没有时新建一份，并删除它的暂存条目。当前槽的旧入口条目、上一版条目与执行端条目不动：update_engine切槽之前，`loader.conf`的`default`命中的是当前槽的旧入口条目，OTA中断、失败或不切槽时旧ROM照常经它启动。切槽之后开机经第一级从新槽boot镜像的second段加载第二级。
 - 旧槽仍是ROM 1.0.0的boot镜像，其中没有第二级：第一级不启动它，选到它时（例如新槽的`tries`用完）把它标为不可启动（§4.2）。
-- 新系统经第一级启动、开机完成，且`gk3-android.conf`能经第一级启动Android时，`boot_control` HAL做迁移清理（设备树`boot_control/Gk3Boot.cpp`的`MigrationCleanup`），依次删除：`loader.conf`里我们写的`default`行；旧的入口、暂存、上一版与执行端条目；直连条目（`linux`行被用户改过的保留）；救援与recovery条目；内核副本`/<machine-id>/android/`与救援系统`/<machine-id>/rescue/`；旧布局的版本目录`EFI/gk3boot/<版本>/`（判据见§2.1）。仍被留下的条目引用的目录保留。每一步都可重入，中途失败时下次开机按ESP的现状继续；清理完成后，指向旧条目的`LoaderEntryDefault`一并删除。
+- 新系统经第一级启动、开机完成，且`gk3-android.conf`能经第一级启动Android时，`boot_control` HAL做迁移清理（设备树`boot_control/Gk3Boot.cpp`的`MigrationCleanup`），先把`loader.conf`里我们写的`default *-android-<x>.conf`换成`default gk3-android.conf`并写到盘上；再依次删除旧的入口、暂存、上一版与执行端条目，直连条目（`linux`行被用户改过的保留），救援与recovery条目，内核副本`/<machine-id>/android/`与救援系统`/<machine-id>/rescue/`，以及旧布局的版本目录`EFI/gk3boot/<版本>/`（判据见§2.1），仍被留下的条目引用的目录保留；这些都写到盘上之后，最后删去`default gk3-android.conf`这一行。`default`行不能先删：没有`default`时systemd-boot取排序最前的条目，同一`sort-key`里带`version`行的排在前面，当前槽留着的旧入口条目会排在`gk3-android.conf`之前。每一步都可重入，中途失败时下次开机按ESP的现状继续；清理完成后，指向旧条目的`LoaderEntryDefault`一并删除。
 - 安装器按同样的规则清理旧布局。
 - 清理完成之前，执行端在`flash:boot_x`之后仍同步该槽直连条目的内核副本（§6.5）。
 
