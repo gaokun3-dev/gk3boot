@@ -378,11 +378,70 @@ static void t_rec(void)
     CHECK_EQ(gk3_misc_build_install(head, rec, 2), GK3_EINVAL);
 }
 
+/* 词以单个空格重新相连（去掉首尾与重复的空格） */
+static void words(const char *in, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (const char *p = in; *p && o + 1 < cap; p++)
+        if (*p != ' ' || (o && out[o - 1] != ' '))
+            out[o++] = *p;
+    if (o && out[o - 1] == ' ')
+        o--;
+    out[o] = 0;
+}
+
+/* 第一级读外层选项（gk3_s1_opts_ascii）：制表符与空格同样是分隔符，与 gk3_s1_loadopts 转交给第二级的词一致 */
+static void t_opts_ascii(void)
+{
+    static const char *const in[] = {
+        "gk3.dispatch=1\tgk3.observe=1",
+        "\tgk3.slot=b\t\tgk3.hint=a ",
+        "gk3.menupick=poweroff gk3.pad=x\tgk3.observe=2\t",
+        "gk3.observe=1",
+    };
+    uint16_t i16[256];
+    char a[256], w[256], fwd[600];
+    gk3_s1info info;
+    info_set(&info, "0.5.0", 0, GK3_S1SEL_BOOT, false);
+    for (size_t k = 0; k < sizeof(in) / sizeof(in[0]); k++) {
+        size_t n = strlen(in[k]);
+        for (size_t j = 0; j <= n; j++)
+            i16[j] = (uint8_t)in[k][j];
+        gk3_s1_opts_ascii(i16, n + 1, a, sizeof(a));
+        CHECK(strlen(a) == n && !strchr(a, '\t'), "第 %zu 条：长度不变、没有制表符：\"%s\"", k, a);
+        /* 第二级收到的外层词（" gk3.s1=" 之前）与第一级看到的词逐字相同 */
+        CHECK(opts(in[k], &info, fwd, sizeof(fwd)) > 0, "第 %zu 条转交", k);
+        char *cut = strstr(fwd, "gk3.s1=");
+        if (cut)
+            *cut = 0;
+        words(a, w, sizeof(w));
+        words(fwd, fwd, sizeof(fwd));
+        CHECK(!strcmp(w, fwd), "第 %zu 条：第一级看到 \"%s\"，第二级收到 \"%s\"", k, w, fwd);
+    }
+    gk3_s1_opts_ascii(i16, 0, a, sizeof(a));
+    CHECK_STR(a, "");
+    {
+        const uint16_t odd[] = {'g', '\n', 0x00e9, '\t', 0x7f, 'x', 0, 'y'};
+        gk3_s1_opts_ascii(odd, 8, a, sizeof(a));
+        CHECK_STR(a, "g?? ?x");                               /* 遇 NUL 停 */
+        gk3_s1_opts_ascii(odd, 4, a, sizeof(a));
+        CHECK_STR(a, "g?? ");                                 /* 最多 in_chars 个 */
+        gk3_s1_opts_ascii(odd, 8, a, 3);
+        CHECK_STR(a, "g?");                                   /* 放不下：截断、NUL 结尾 */
+    }
+    gk3_s1_opts_ascii(NULL, 5, a, sizeof(a));
+    CHECK_STR(a, "");
+    a[0] = 'z';
+    gk3_s1_opts_ascii(i16, 5, a, 0);
+    CHECK_EQ(a[0], 'z');                                      /* cap 0：不写 */
+}
+
 void test_s1(void)
 {
     t_img();
     t_select();
     t_refund();
     t_opts();
+    t_opts_ascii();
     t_rec();
 }

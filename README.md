@@ -221,7 +221,7 @@ efi        /EFI/gk3boot/gk3boot.efi
 
 1. 从自己所在的盘读GPT，确认自己在这块盘的ESP上，定位`misc`（找盘的规则与第二级共用，`efi/lib/gk3disk.c`），读`misc`前64 KiB：BCB、BCAB、GK3记录与VAB。任何一步失败都走终止路径。
 2. 提示槽：`gk3.hint`给出时用它；否则取有效记录里的`last_slot`；都没有就是`_a`。规则与第二级相同（§5.2第1条）。
-3. 是否扣`tries`：只在BCB为空、条目没有`gk3.action`/`gk3.initrd`/`gk3.slot`、不是观察模式（`gk3.observe=1`）时扣。进recovery、执行端的那一次不扣；这几种之后又改为启动Android的，由第二级扣（§5.2第3条）。
+3. 是否扣`tries`：只在BCB为空、条目没有`gk3.action`/`gk3.initrd`/`gk3.slot`、不是观察模式（`gk3.observe=1`）时扣。进recovery、执行端的那一次不扣；这几种之后又改为启动Android的，由第二级扣（§5.2第3条）。第一级读这几个键时，制表符与空格同样是分隔符（`gk3_s1_opts_ascii`），与转交给第二级时的分词相同（§4.3），两级看到同样的键。
 4. 选槽（`gk3_s1_select`，即不改BCAB的`gk3_select_slot`），读选中槽`boot_x`的头与second段，用`gk3_s2img_check`确认是第二级（§3.6）。按选槽结果的种类：
    - `boot`（选出了可启动的槽）：这一槽没有可用的第二级（second段为空或不是第二级，也包括`boot_x`分区缺失、读取出错、镜像头无效）时，在BCAB里把它标为不可启动（`SetSlotAsUnbootable`，原因6），重新选槽。
    - `bcab_invalid`：不写BCAB。加载提示槽的第二级，不行时加载另一槽的，并改为启动另一槽。
@@ -488,7 +488,7 @@ HAL经已挂载的`efivarfs`读写BLI变量；ROM里的`ro.boot.gk3boot.*`来自
 ### 8.1 宿主单元测试
 
 ```bash
-# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 855条断言，含按键判定、两级加载与EC开机看门狗）
+# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 873条断言，含按键判定、两级加载与EC开机看门狗）
 make check
 
 # gk3-misc init与子命令的独立校验
@@ -508,7 +508,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的硬件探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省46个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
+# 第一级与第二级：QEMU端到端（缺省47个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
 # build/里已有fastboot.img与测试内核时另有exec-*）
 bash scripts/test-boot.sh
 

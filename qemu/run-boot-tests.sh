@@ -129,6 +129,8 @@
 #                       → 冷复位 → systemd-boot 停在菜单上；记录不变
 #   s1-longopts         _b 15/6 未成功、条目的 options 900 多个字符，交给第二级的 LoadOptions 放不下：与槽无关，第一级不标
 #                       任何一槽、还回为 _b 扣的那一次、撤销 OneShot，走终止路径；misc 逐字节不变
+#   s1-tab              条目的 options 以制表符分隔 gk3.observe=1、_b 15/6 未成功 → 第一级同样看到它（gk3_s1_opts_ascii），不扣
+#                       tries；第二级收到以空格相连的词，观察模式；misc 逐字节不变
 #   s1-badopt           _b 15/6 未成功、条目带不合法的 gk3.observe=2 → 第一级按没给处理、扣 tries、预置 OneShot → 第二级在检查
 #                       选项之前接手这份 OneShot → fail-open → 串口按键选关机 → 关机之前撤销它（README §5.7）
 #   s1-refund-recovery  _b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot → 第二级交给 recovery
@@ -166,7 +168,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fastboot-none menu-fox menu-fox-absent failopen-menu
           failopen-keys failopen-handoff
           s1-boot s1-options s1-tried s1-bcb s1-nos2 s1-abi1 s1-s2-return s1-merging-other s1-s2-reset s1-record-newer
-          s1-none s1-longopts s1-badopt s1-refund-recovery s1-refund-poweroff)
+          s1-none s1-longopts s1-tab s1-badopt s1-refund-recovery s1-refund-poweroff)
     [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ] && SCEN+=(visor-boot visor-oneshot visor-menu-force visor-other)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
@@ -1449,6 +1451,24 @@ EOF
             vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # 复位后 systemd-boot 读到就删
             # 第一级为 _b 扣到 5、写回，失败后还回 6、在终止路径写回：BCAB 逐字节回到原样
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-tab)
+        say "s1-tab：条目的 options 以制表符分隔（gk3.dispatch=1<TAB>gk3.observe=1）、_b 15/6 未成功 → 第一级同样看到"
+        say "  gk3.observe=1，不扣 tries；第二级收到以空格相连的词，观察模式；misc 逐字节不变"
+        s1fresh "$d" "gk3.dispatch=1"$'\t'"gk3.observe=1" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --misc "$P/misc-b-active.bin" && {
+            r=0
+            Q=(--machine-opts acpi=off)
+            s1_run "$s" "$d" 1 || r=1
+            t "测试条目里确实是制表符" sh -c "$FX esp-get '$d/disk.img' '$d/manifest.json' loader/entries/gk3-s1test.conf '$d/entry.conf' &&
+                grep -qP '^options +gk3\.dispatch=1\tgk3\.observe=1\$' '$d/entry.conf'" || r=1
+            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind linux --mode observe \
+                --load-options "$(s1opts "gk3.dispatch=1 gk3.observe=1" b boot 0)" \
+                --decision "boot slot=_b active=_b fallback=0" --would-write "_b tries 6 -> 5" \
+                --bootimg "$P/linux-b.img" --slot b --event none \
+                --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
             [ $r = 0 ]; } ;;
     s1-badopt)
         say "s1-badopt：_b 15/6 未成功、条目带 gk3.observe=2 → 第一级按没给处理、扣到 5、预置 OneShot；第二级先接手这份 OneShot"

@@ -118,13 +118,13 @@ static int slot_letter(const char *v)
     return -1;
 }
 
-/* 只认决定"扣不扣、加载哪一槽"的几个；值不合规的交给第二级 fail-open（它照样会看到这些选项），这里按没给处理 */
+/* 只认决定"扣不扣、加载哪一槽"的几个；值不合规的交给第二级 fail-open（它照样会看到这些选项），这里按没给处理。
+ * 转成 ASCII 时制表符写成空格（gk3_s1_opts_ascii）：gk3_s1_loadopts 把它当作分隔符、以空格转交，第二级看到的键这里
+ * 也要看到 */
 static void parse_opts(void)
 {
     char *o = S->opts, v[16];
-    o[0] = 0;
-    if (self_li->LoadOptions && self_li->LoadOptionsSize >= 2)
-        gk3_ucs2_to_ascii(self_li->LoadOptions, self_li->LoadOptionsSize / 2, o, OPTS_MAX);
+    gk3_s1_opts_ascii(self_li->LoadOptions, self_li->LoadOptionsSize / 2, o, OPTS_MAX);
     if (word_get(o, "gk3.slot=", v, sizeof(v)))
         opt.force_slot = slot_letter(v);
     if (word_get(o, "gk3.hint=", v, sizeof(v)))

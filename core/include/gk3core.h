@@ -559,6 +559,11 @@ typedef struct {
  * （版本串、槽、种类、原因）或放不下返回 -1。 */
 long gk3_s1_loadopts(const uint16_t *in, size_t in_chars, const gk3_s1info *info, uint16_t *out, size_t out_chars);
 
+/* 第一级在外层的 LoadOptions（UCS-2，最多 in_chars 个字符，遇 NUL 停；in 可为 NULL）里找自己要的键之前，先用它转成
+ * ASCII：分隔符（空格、制表符，与 gk3_s1_loadopts 分词的规则相同）一律写成空格，其他不可打印或非 ASCII 的字符写成 '?'。
+ * 第二级收到的是 gk3_s1_loadopts 以空格重新相连的词，两级因此看到同样的键。out 最多 cap-1 个字符，总是 NUL 结尾。 */
+void gk3_s1_opts_ascii(const uint16_t *in, size_t in_chars, char *out, size_t cap);
+
 /* 第二级读这些键（opts 是 ASCII 的 LoadOptions）：没有 gk3.s1= 返回 GK3_ENOENT（不经第一级）；gk3.s1abi 不是 2、
  * 版本串、槽、种类、tried 或 bad 不合规返回 GK3_EINVAL（第二级按"不经第一级"处理并记异常）；否则 GK3_OK。 */
 gk3_err gk3_s1_parse(const char *opts, gk3_s1info *out);

@@ -208,6 +208,16 @@ long gk3_s1_loadopts(const uint16_t *in, size_t in_chars, const gk3_s1info *info
     return (long)o;
 }
 
+void gk3_s1_opts_ascii(const uint16_t *in, size_t in_chars, char *out, size_t cap)
+{
+    size_t o = 0;
+    if (!out || !cap)
+        return;
+    for (size_t i = 0; in && i < in_chars && in[i] && o + 1 < cap; i++)
+        out[o++] = ws16(in[i]) ? ' ' : in[i] >= 0x20 && in[i] < 0x7f ? (char)in[i] : '?';
+    out[o] = 0;
+}
+
 /* ------------------------------------------------------------------ 第二级读这些键 */
 
 /* 找以 key 开头的词（词以空格或制表符分隔），值拷进 out（到空白为止）；没有返回 false，放不下按不合规（*fit = false） */
