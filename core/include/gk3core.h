@@ -284,6 +284,11 @@ typedef struct {
  * before / after（可为 NULL）给出前后的 tries。已标成功或 tries 为 0 时不改，返回 false。 */
 bool gk3_bcab_mark_attempt(uint8_t bc[32], unsigned slot, uint8_t *before, uint8_t *after);
 
+/* 把 mark_attempt 扣掉的一次还回去（第一级为这一槽扣过 tries，第二级的按键菜单里却选了启动 Android 以外的项）：
+ * slot 未标成功且 tries 低于字段上限 7 时 tries 加 1、重算 CRC，返回 true；before / after（可为 NULL）给出前后的 tries。
+ * 已标成功、tries 已是 7 或槽号越界时不改，返回 false。与 mark_attempt 一样不查 BCAB 本身是否有效。 */
+bool gk3_bcab_refund_attempt(uint8_t bc[32], unsigned slot, uint8_t *before, uint8_t *after);
+
 /* bc 就地修改（只有 decremented 时才改，且只改该槽 tries + CRC）。
  * merge_status 取自 virtual_ab 消息（gk3_vab_*），已按 source_slot 规则处理过的那个值。 */
 void gk3_select_slot(uint8_t bc[32], unsigned hint, uint8_t merge_status, gk3_sel *out);

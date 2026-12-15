@@ -41,6 +41,7 @@
  *
  * 启动菜单（README §5.5，menu.c）：开机时按着电源键再按音量键（libgk3core 的 gk3_keys_menu 判定；电源键没按着时零等待），
  * 动作模式的正常入口在分派之前弹出：启动 Android、恢复模式、刷机模式、第三方 Recovery、其他系统、关机，只列当时走得通的项。
+ * 除启动 Android 外都不扣 tries：第一级已为这一槽扣过时，选了别的项就把那一次还回去（s1_refund）。
  *
  * fail-open（README §5.6）：可恢复的处理（换槽、进执行端）都做过之后仍无法启动 Android（执行端不可用、boot_x 无法使用、交接
  * 返回、选项不合法、未找到盘等）→ 写 ESP 日志 → fail-open 菜单：上方是原因，下方是
@@ -1050,10 +1051,49 @@ static void __attribute__((noreturn)) power_off(const char *why)
         gk3_bs->Stall(1000000);
 }
 
+static bool g_s1_tried;                /* 第一级已为选中的槽扣过 tries、写回 BCAB、预置了 OneShot（gk3.s1tried=1） */
+static uint8_t *g_bc;                  /* step_misc 里的 BCAB 副本（第一级扣过时就是它写回的那份） */
+
+/* README §5.5：按键菜单里选了启动 Android 以外的项（恢复模式、刷机模式、第三方 Recovery、其他系统、关机，含 300 秒无输入
+ * 关机）不扣 tries。第一级已为这一槽扣过（gk3.s1tried=1）时，在交接、冷复位或关机之前还回去：tries 加 1、写 BCAB、读回
+ * 核对，ESP 日志里留一行；写不进去只记异常、照常往下走，这一次仍算扣过。只做一次。
+ * 返回 0 = 不用还（第一级没扣），1 = 还回去了，-1 = 没还成 */
+static int s1_refund(const char *what)
+{
+    static int done;                   /* 0 = 还没做；否则是上一次的结果 */
+    static uint8_t back[32];
+    uint8_t save[32], b = 0, a = 0;
+    char hx[80];
+    if (!g_s1_tried || opt.observe || !g_bc)
+        return 0;
+    if (done)
+        return done;
+    done = -1;
+    gk3_memcpy(save, g_bc, 32);
+    if (!gk3_bcab_refund_attempt(g_bc, s1.i.slot, &b, &a)) {
+        anomaly("misc: %s: the try the first stage spent on _%c is NOT refunded: tries %u cannot be raised", what,
+                'a' + s1.i.slot, b);
+        return done;
+    }
+    gk3_err e = misc_write(GK3_MISC_BCAB_OFF, g_bc, 32, back);
+    if (!e && gk3_bcab_validate(back))
+        e = GK3_ECRC;
+    if (e) {
+        gk3_memcpy(g_bc, save, 32);
+        anomaly("misc: %s: refunding the try the first stage spent on _%c (tries %u -> %u) failed: %s (efi %s); "
+                "it stays spent", what, 'a' + s1.i.slot, b, a, gk3_strerror(e), gk3_efi_strerror(disk.ctx.last_err));
+        return done;
+    }
+    hex_str(back, 32, hx, sizeof(hx));
+    notable("misc: wrote +0x800: _%c tries %u -> %u, the try the first stage spent refunded (%s; read back OK, "
+            "crc OK; bcab %s)", 'a' + s1.i.slot, b, a, what, hx);
+    return done = 1;
+}
+
 /* 其他系统（README §5.5）：LoaderConfigTimeoutOneShot=menu-force（NV|BS|RT，UCS-2 加结尾 NUL，写后读回）后冷复位，外层显示
  * 菜单、不倒计时。不返回 EFI_SUCCESS（返回后的行为没有标准，Visor 会进 rescue shell）。写不进去时返回，调用方留在菜单里、
- * 菜单上方显示原因。观察模式同样写（这是用户选的）。 */
-static void other_systems(void)
+ * 菜单上方显示原因。观察模式同样写（这是用户选的）。key_menu：从按键菜单来，复位之前还回第一级扣的那一次（s1_refund） */
+static void other_systems(bool key_menu)
 {
     EFI_STATUS st = gk3_bli_set(u"LoaderConfigTimeoutOneShot", "menu-force");
     if (EFI_ERROR(st)) {
@@ -1061,6 +1101,8 @@ static void other_systems(void)
                 gk3_efi_strerror(st));
         return;
     }
+    if (key_menu)
+        (void)s1_refund("menu: other systems");
     gk3_logf("menu: other systems: LoaderConfigTimeoutOneShot=menu-force written (read back OK); "
              "ResetSystem(EfiResetCold) t=%llu ms\n", MS());
     gk3_log_close(&g_log);
@@ -1098,12 +1140,14 @@ static gk3_pick menu_pick(void)
                 gk3_logf("menu: no GOP, starting Android\n");
                 return GK3_PICK_ANDROID;
             }
-            if (e == GK3_MENU_IDLE)
+            if (e == GK3_MENU_IDLE) {
+                (void)s1_refund("menu: no input for 300 s");
                 power_off("menu: no input for 300 s");
+            }
         }
         if (p != GK3_PICK_OTHER)
             return p;
-        other_systems();                       /* 成功就不回来 */
+        other_systems(true);                   /* 成功就不回来 */
         rq.var_failed = true;
     }
 }
@@ -1204,8 +1248,6 @@ static void check_boot(uint8_t *copy, uint8_t merge, gk3_sel *s)
 }
 
 /* ------------------------------------------------------------------ 2'. step_misc */
-
-static bool g_s1_tried;                /* 第一级已为选中的槽扣过 tries、写回 BCAB、预置了 OneShot（gk3.s1tried=1） */
 
 /* 经第一级：用它的选槽结果，不再调用 gk3_select_slot（第一级扣过 tries 之后再选，tries 到 0 的槽会被换掉）。
  * active 与回落仍按 BCAB 算。第一级没扣、这一槽未标成功时照 gk3_select_slot 的做法在 bc 上扣一次（第一级只在 BCB
@@ -1326,6 +1368,7 @@ static void step_misc(void)
     static uint8_t copy[32], back[32];
     gk3_sel s;
     gk3_memcpy(copy, bc, 32);
+    g_bc = copy;
     if (s1.via)
         s1_selection(copy, &s);
     else
@@ -1404,23 +1447,29 @@ static void step_misc(void)
         }
         gk3_memcpy(rec_save, g_rec, GK3_REC_SIZE);
         gk3_pick pick = g_menu ? menu_pick() : GK3_PICK_ANDROID;
+        /* 按 s1_refund 的结果（-1 没还成 / 0 不用还 / 1 还回去了）说 tries */
+        static const char *const untouched[] = {"BCB / streak untouched, the first stage's try NOT refunded",
+                                                "BCB / tries / streak untouched",
+                                                "BCB / streak untouched, the first stage's try refunded"};
         switch (pick) {
         case GK3_PICK_RECOVERY:
             /* 同第三方 recovery 那条（g_fox）的约定：不碰 BCB、不扣 tries、不计 boot_streak */
             g_recovery = true;
             g_event = "menu-recovery";
-            notable("menu: recovery -> boot_%c's recovery; BCB / tries / streak untouched", 'a' + g_slot);
+            notable("menu: recovery -> boot_%c's recovery; %s", 'a' + g_slot,
+                    untouched[s1_refund("menu: recovery") + 1]);
             gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
             gk3_free_pages(m, GK3_MISC_READ_SIZE);
             return;
         case GK3_PICK_FOX:
             use_fox();
-            notable("menu: third-party recovery -> %s with boot_%c's kernel; BCB / tries / streak untouched", FOX_INITRD,
-                    'a' + g_slot);
+            notable("menu: third-party recovery -> %s with boot_%c's kernel; %s", FOX_INITRD, 'a' + g_slot,
+                    untouched[s1_refund("menu: third-party recovery") + 1]);
             gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
             gk3_free_pages(m, GK3_MISC_READ_SIZE);
             return;
         case GK3_PICK_POWEROFF:
+            (void)s1_refund("menu: power off");
             power_off("menu: power off");
         default:
             break;
@@ -1490,9 +1539,13 @@ static void step_misc(void)
                 } else if (!str_cmp(why, "recovery_loop")) {
                     gk3_rec_event_add(g_rec, GK3_EV_RECOVERY_LOOP, (uint8_t)g_slot, (uint32_t)dp.why);
                 }
-                notable("executor: why=%s%s slot=_%c (kernel boot_%c); tries NOT decremented, boot_streak NOT counted",
-                        why, from_bcb ? " (from BCB)" : opt.action[0] ? " (gk3.action)" : "", 'a' + g_slot,
-                        'a' + boot.slot);
+                /* 按键菜单里选的刷机模式：第一级扣过的那一次还回去（s1_refund） */
+                static const char *const tries[] = {"the first stage's try NOT refunded", "tries NOT decremented",
+                                                    "the first stage's try refunded"};
+                int rf = pick == GK3_PICK_FASTBOOT ? s1_refund("menu: fastboot") : 0;
+                notable("executor: why=%s%s slot=_%c (kernel boot_%c); %s, boot_streak NOT counted", why,
+                        from_bcb ? " (from BCB)" : opt.action[0] ? " (gk3.action)" : "", 'a' + g_slot,
+                        'a' + boot.slot, tries[rf + 1]);
                 commit_executor(&bi, &dp, from_bcb);
                 gk3_free_pages(m, GK3_MISC_READ_SIZE);
                 return;
@@ -1826,7 +1879,7 @@ static void __attribute__((noreturn)) failopen_menu(const char *why)
             boot_selected();
         }
         case GK3_PICK_OTHER:
-            other_systems();                   /* 成功就不回来 */
+            other_systems(false);              /* 成功就不回来 */
             rq.var_failed = true;
             break;
         case GK3_PICK_POWEROFF:

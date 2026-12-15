@@ -299,7 +299,7 @@ efi        /EFI/gk3boot/gk3boot.efi
    - 不经第一级（`gk3_select_slot`，第一级用的也是它）：
      - BCAB的CRC或头字段无效：启动提示槽，不写BCAB，记`event=bcab_invalid`（HAL随后重建BCAB）。
      - BCAB有效：选`priority`最高的可启动槽（平手取`_a`）。最高优先级的槽不可启动而另一槽可启动时：VAB `merge_status == MERGING`则拒绝回落（`GK3_SEL_MERGING`），否则回落到另一槽，记`event=fallback`。两槽都不可启动：`GK3_SEL_NOSLOT`。
-3. **扣减`tries_remaining`**：选中的槽`successful_boot == 0 && tries_remaining > 0`时减1（`gk3_bcab_mark_attempt`）。经第一级且`gk3.s1tried=1`时第一级已经扣过、写回了BCAB，第二级不重复扣，也不写BCAB；`gk3.s1tried=0`而这一次仍启动Android时（例如BCB被清掉之后）由第二级扣。动作模式下重算CRC32写回BCAB并读回核对，写不进去就fail-open。进recovery、执行端的那一次不写BCAB。已标成功的槽BCAB逐字节不动。
+3. **扣减`tries_remaining`**：选中的槽`successful_boot == 0 && tries_remaining > 0`时减1（`gk3_bcab_mark_attempt`）。经第一级且`gk3.s1tried=1`时第一级已经扣过、写回了BCAB，第二级不重复扣，也不写BCAB（按键菜单里选了启动Android以外的项时除外，见§5.5）；`gk3.s1tried=0`而这一次仍启动Android时（例如BCB被清掉之后）由第二级扣。动作模式下重算CRC32写回BCAB并读回核对，写不进去就fail-open。进recovery、执行端的那一次不扣`tries`。已标成功的槽BCAB逐字节不动。
 4. **BCB分类与分派（`gk3_bcb_classify` / `gk3_dispatch_plan`）**：
    - `command`为空：正常启动Android。
    - `bootonce-bootloader` / `boot-fastboot`：进执行端（`why=bootloader` / `why=fastboot`），进入之前清空BCB。
@@ -354,6 +354,8 @@ efi        /EFI/gk3boot/gk3boot.efi
 | 第三方 Recovery / Third-party recovery | `EFI/gk3recovery/ramdisk.img`存在，且选中槽的`boot_x`可用 | 等同`gk3.initrd=EFI/gk3recovery/ramdisk.img`（§5.8） |
 | 其他系统 / Other systems | 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`） | 写`LoaderConfigTimeoutOneShot=menu-force`（`NV|BS|RT`，UCS-2加结尾NUL，写后读回）后冷复位，外层显示菜单、不倒计时（EC开机看门狗仍在开机约60秒时到期，§5.5：外层为systemd-boot时总是如此，为Visor时只在无人操作时）；写不进去时留在菜单里，上方显示"无法设置启动管理器变量" |
 | 关机 / Power off | 总是 | 这次运行预置过`LoaderEntryOneShot`且它仍是写下的值时先删除（§5.7），然后`ResetSystem(EfiResetShutdown)` |
+
+**`tries`**：除"启动 Android"外，菜单里的项都不扣`tries`。第一级已为选中的槽扣过（`gk3.s1tried=1`）而选了这些项时（包括300秒无输入关机），第二级在交接、冷复位或关机之前把这一次还回去：`tries`加1（`gk3_bcab_refund_attempt`），写回BCAB并读回核对，ESP日志里留一行；写不进去时记异常日志、照常往下走，这一次仍算扣过。`LoaderEntryOneShot`照§5.7处理：交接之前照常预置，关机之前撤销。
 
 **输入**：画出菜单后关闭看门狗；等三个键全部松开（最多10秒），清空ConIn，读一次触摸状态作为基准，然后才接受音量键、电源键、回车、空格与触摸。连续300秒没有输入时清屏并关机（不是冷复位）。没有GOP时按键调出的菜单直接启动Android。菜单上的中文必须写在`efi/boot/menu.c`的字符串里：`mkfont.py`只从这个文件挑选字形。
 
@@ -486,7 +488,7 @@ HAL经已挂载的`efivarfs`读写BLI变量；ROM里的`ro.boot.gk3boot.*`来自
 ### 8.1 宿主单元测试
 
 ```bash
-# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 840条断言，含按键判定、两级加载与EC开机看门狗）
+# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 855条断言，含按键判定、两级加载与EC开机看门狗）
 make check
 
 # gk3-misc init与子命令的独立校验
@@ -506,7 +508,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的硬件探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省42个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
+# 第一级与第二级：QEMU端到端（缺省44个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
 # build/里已有fastboot.img与测试内核时另有exec-*）
 bash scripts/test-boot.sh
 

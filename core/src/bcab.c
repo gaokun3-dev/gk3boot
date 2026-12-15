@@ -227,3 +227,24 @@ bool gk3_bcab_mark_attempt(uint8_t bc[32], unsigned slot, uint8_t *before, uint8
         *after = s.tries;
     return true;
 }
+
+/* mark_attempt 的逆操作：按键菜单里没有启动 Android 时，第一级扣掉的那一次还回去 */
+bool gk3_bcab_refund_attempt(uint8_t bc[32], unsigned slot, uint8_t *before, uint8_t *after)
+{
+    gk3_slot_info s;
+    if (slot >= GK3_BCAB_MAX_SLOTS)
+        return false;
+    gk3_bcab_get_slot(bc, slot, &s);
+    if (before)
+        *before = s.tries;
+    if (after)
+        *after = s.tries;
+    if (s.successful || s.tries >= 7)
+        return false;
+    s.tries++;
+    gk3_bcab_set_slot(bc, slot, &s);
+    gk3_bcab_update_crc(bc);
+    if (after)
+        *after = s.tries;
+    return true;
+}

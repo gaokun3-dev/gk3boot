@@ -152,6 +152,50 @@ static void t_select(void)
     CHECK_MEM(bc, ref, 32);
 }
 
+/* refund_attempt：第一级扣过、第二级的按键菜单里没有启动 Android 时还回去 */
+static void t_refund(void)
+{
+    uint8_t bc[32], ref[32];
+    uint8_t b = 0, a = 0;
+    gk3_slot_info si;
+
+    /* OTA 之后的 _b 15/6：扣一次再还回去，32 字节与扣之前逐字节相同（CRC 也一样） */
+    bcab(bc, 14, 1, true, 15, 6, false);
+    memcpy(ref, bc, 32);
+    CHECK(gk3_bcab_mark_attempt(bc, 1, NULL, NULL), "先扣 6 → 5");
+    CHECK(gk3_bcab_refund_attempt(bc, 1, &b, &a) && b == 5 && a == 6 && !gk3_bcab_validate(bc), "还回去 5 → 6，CRC 对");
+    CHECK_MEM(bc, ref, 32);
+
+    /* 第一级扣掉的是最后一次（1 → 0，不可启动）：还回去之后又可启动 */
+    bcab(bc, 14, 1, true, 15, 1, false);
+    memcpy(ref, bc, 32);
+    CHECK(gk3_bcab_mark_attempt(bc, 1, NULL, NULL), "1 → 0");
+    gk3_bcab_get_slot(bc, 1, &si);
+    CHECK(!gk3_slot_bootable(&si), "tries 0、未成功：不可启动");
+    CHECK(gk3_bcab_refund_attempt(bc, 1, &b, &a) && b == 0 && a == 1, "0 → 1");
+    gk3_bcab_get_slot(bc, 1, &si);
+    CHECK(gk3_slot_bootable(&si) && si.priority == 15 && !si.successful, "还回去之后又可启动，其他位不变");
+    CHECK_MEM(bc, ref, 32);
+
+    /* 另一槽、reserved 位不动 */
+    bcab(bc, 15, 3, false, 14, 1, true);
+    bc[12 + 2 * 0 + 1] |= 0x80;                                   /* _a 的 reserved[15] */
+    bc[20] = 0x5a;                                                /* reserved1 */
+    gk3_bcab_update_crc(bc);
+    memcpy(ref, bc, 32);
+    CHECK(gk3_bcab_refund_attempt(bc, 0, &b, &a) && b == 3 && a == 4, "3 → 4");
+    CHECK((bc[13] & 0x80) && bc[20] == 0x5a && !memcmp(bc + 14, ref + 14, 2), "reserved 位与另一槽不动");
+    CHECK(!gk3_bcab_validate(bc), "CRC 对");
+
+    /* 不改的情况：已标成功、已是字段上限 7、槽号越界 */
+    bcab(bc, 15, 7, false, 14, 1, true);
+    memcpy(ref, bc, 32);
+    CHECK(!gk3_bcab_refund_attempt(bc, 0, &b, &a) && b == 7 && a == 7, "7：不加（3 位字段的上限）");
+    CHECK(!gk3_bcab_refund_attempt(bc, 1, &b, &a) && b == 1 && a == 1, "已成功：不加");
+    CHECK(!gk3_bcab_refund_attempt(bc, 4, NULL, NULL), "槽号越界");
+    CHECK_MEM(bc, ref, 32);
+}
+
 /* ------------------------------------------------------------------ LoadOptions */
 
 static long opts(const char *in, const gk3_s1info *info, char *out, size_t cap)
@@ -338,6 +382,7 @@ void test_s1(void)
 {
     t_img();
     t_select();
+    t_refund();
     t_opts();
     t_rec();
 }

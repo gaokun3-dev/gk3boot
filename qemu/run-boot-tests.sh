@@ -127,6 +127,10 @@
 #   s1-record-newer     记录的版本号是 2（以后的格式）→ 第二级不重建、不写；misc 逐字节不变
 #   s1-none             两槽都没有 second 段 → 第一级标 _a 不可启动、两槽都试过 → 终止路径：LoaderConfigTimeoutOneShot=menu-force
 #                       → 冷复位 → systemd-boot 停在菜单上；记录不变
+#   s1-refund-recovery  _b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot → 第二级交给 recovery
+#                       之前把这一次还回去（README §5.5）：BCAB 回到 15/6，misc 逐字节不变，OneShot 照常留给 recovery
+#   s1-refund-poweroff  _b 15/6 未成功，menupick=poweroff → 第一级扣到 5 → 第二级还回这一次、撤销第一级预置的 OneShot 后
+#                       关机；misc 逐字节不变
 # visor-*（给了 VISOR_EFI 才跑）：外层换成 Visor（fixture.py mkdisk --visor，boot.conf 按安装器写入的内容），第一级、第二级照旧。
 # Visor 的图形菜单不往串口打字，菜单出没出来看它写在 ESP 上的 \EFI\visor\boot.log（qemu/check_visor.py）：
 #   visor-boot        boot.conf (b)（只有 Android，autoboot=1）→ gk3-android → 第一级 → 第二级 → Android，不出菜单；
@@ -158,7 +162,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fastboot-none menu-fox menu-fox-absent failopen-menu
           failopen-keys failopen-handoff
           s1-boot s1-options s1-tried s1-bcb s1-nos2 s1-abi1 s1-s2-return s1-merging-other s1-s2-reset s1-record-newer
-          s1-none)
+          s1-none s1-refund-recovery s1-refund-poweroff)
     [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ] && SCEN+=(visor-boot visor-oneshot visor-menu-force visor-other)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
@@ -1417,6 +1421,52 @@ EOF
             vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删（boot.c 的 config_load_defaults）
             # 终止路径写下 _a 的不可启动标记（BCAB）；第一级不写 GK3 记录
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=15/0 b=14/0" --rec-unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-refund-recovery)
+        say "s1-refund-recovery：_b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot；第二级交给"
+        say "  recovery 之前把这一次还回去（6），misc 逐字节不变"
+        s1fresh "$d" "gk3.menupick=recovery" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b-rab.img" \
+            --misc "$P/misc-b-active.bin" && {
+            Q=(--machine-opts acpi=off)
+            S1=(b boot 1)
+            C=(--kind linux --bootimg "$P/linux-b-rab.img" --slot b --event menu-recovery
+               --decision "boot slot=_b active=_b fallback=0"
+               --log-has '^menu: gk3\.menupick=recovery$'
+               --log-has '^note: misc: wrote \+0x800: _b tries 5 -> 6, the try the first stage spent refunded \(menu: recovery; read back OK, crc OK; '
+               --log-has "^note: menu: recovery -> boot_b's recovery; BCB / streak untouched, the first stage's try refunded$"
+               --log-has '^oneshot: LoaderEntryOneShot=gk3-s1test\.conf \(LoaderEntrySelected\) already written in this run, not written again before the recovery$'
+               --dt-marker "gk3boot-dtb-b-$RUN" --initrd-marker "$IMARK_RAB")
+            # 第一级写 15/5、第二级写回 15/6：BCAB 逐字节回到原样；记录不写（没有 gk3.s1bad）
+            M=(--unchanged)
+            act_run "$s" "$d" 1 gk3-s1test.conf; } ;;
+    s1-refund-poweroff)
+        say "s1-refund-poweroff：_b 15/6 未成功，menupick=poweroff → 第一级扣到 5、预置 OneShot；第二级关机之前还回去（6）、"
+        say "  撤销 OneShot；misc 逐字节不变"
+        s1fresh "$d" "gk3.menupick=poweroff" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --misc "$P/misc-b-active.bin" && {
+            r=0
+            Q=()
+            s1_run "$s" "$d" 1 || r=1
+            t "QEMU 是 gk3boot 关的机（不是超时）" grep -q '^# qemu exit=0' "$d/serial-1.txt" || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            t "ESP 日志：第一级扣过 → 菜单选关机 → 还回去 → 撤销 OneShot → 关机，依次出现" \
+                python3 - "$d/log-1.txt" "$(s1opts "gk3.menupick=poweroff" b boot 1)" <<'EOF'
+import sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+def at(p):
+    return next(i for i, x in enumerate(L) if x.startswith(p))
+assert 'load_options: "%s"' % sys.argv[2] in L, "load_options"
+a = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf written by the first stage (the slot is still being verified)")
+b = L.index("menu: gk3.menupick=poweroff")
+c = at("note: misc: wrote +0x800: _b tries 5 -> 6, the try the first stage spent refunded (menu: power off; read back OK, crc OK; ")
+e = L.index("oneshot: LoaderEntryOneShot=gk3-s1test.conf (written in this run) deleted before power off")
+f = at("gk3boot.result=poweroff (menu: power off) ")
+assert a < b < c < e < f, (a, b, c, e, f)
+assert not [x for x in L if x.startswith("!! ")], "日志里有错误行"
+EOF
+            [ $? = 0 ] || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     visor-boot)
         say "visor-boot：外层 Visor，boot.conf (b)（只有 Android）→ 不出菜单 → gk3-android → 第一级 → 第二级 → Android；"
