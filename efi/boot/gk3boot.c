@@ -197,9 +197,11 @@ static void pre_start(void)
 static void __attribute__((noreturn)) failopen_menu(const char *why);    /* main 之前 */
 static void preset_oneshot(const char *before);                          /* 交接一节 */
 static void adopt_s1_oneshot(void);                                      /* 同上 */
+static void rec_s1bad_failopen(void);                                    /* GK3 记录一节 */
 
-/* Android 确实无法启动时（README §5.6；可恢复的处理 —— 换槽、进执行端 —— 都已做过）：记日志并写入 ESP；然后显示
- * fail-open 菜单（上方是原因，下方是当时可用的项），由用户选择。
+/* Android 确实无法启动时（README §5.6；可恢复的处理 —— 换槽、进执行端 —— 都已做过）：记日志并写入 ESP；第一级拒绝的槽
+ * 还没记进 GK3 记录时写一次（rec_s1bad_failopen）；然后显示 fail-open 菜单（上方是原因，下方是当时可用的项），
+ * 由用户选择。
  * 不冷复位（除用户选择的项外）、不返回外层（返回或复位都会让外层再次启动我们，无人值守时形成重启循环），也不写
  * LoaderEntryOneShot 去别的条目。菜单里选的项再失败时回到这里、换成新的原因。 */
 static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char *stage, const char *fmt, ...)
@@ -214,6 +216,7 @@ static void __attribute__((noreturn, format(printf, 2, 3))) fail_open(const char
     log_ensure();
     gk3_logf("\n!! FAIL-OPEN at %s: %s\n", stage, why);
     gk3_logf("gk3boot.result=fail-open stage=%s t=%llu ms\n", stage, MS());
+    rec_s1bad_failopen();
     if (gk3_lg.file_failed)
         gk3_screenf("!! log file write failed: %s (log is incomplete)\n", gk3_efi_strerror(gk3_lg.file_err));
     gk3_log_sync();
@@ -793,6 +796,9 @@ static const char *prepare_fox(void)
 
 static uint8_t g_rec[GK3_REC_SIZE];
 static bool g_rec_frozen;              /* misc 里是以后格式的记录（版本号不是 1）：不重建、不写（README §3.3） */
+static bool g_rec_prepared;            /* rec_prepare 做过：g_rec 是这次开机要写回的记录 */
+static bool g_rec_written;             /* rec_write 写成过（rec_android、commit_*、rec_s1bad 等） */
+static bool g_misc_failed;             /* 刚写 misc 失败就 fail-open（BCAB、check_boot 的不可启动标记）：不再写记录 */
 
 static void rec_prepare(const uint8_t *m)
 {
@@ -821,6 +827,7 @@ static void rec_prepare(const uint8_t *m)
     if (s1.via)
         for (unsigned k = 0; k < s1.i.n_bad; k++)
             gk3_rec_event_add(g_rec, GK3_EV_BOOT_CORRUPT, s1.i.bad[k].slot, s1.i.bad[k].why);
+    g_rec_prepared = true;
 }
 
 /* 封签、写 misc+8 KiB、读回。写之前清掉停用的双系统字段（降级期间旧 HAL 写入的请求因此作废）；
@@ -841,16 +848,32 @@ static gk3_err rec_write(const char *what)
     else
         gk3_logf("gk3rec: written (%s), boot_streak=%u ok_streak=%u flags=0x%x (read back OK)\n", what,
                  gk3_rec_boot_streak(g_rec), gk3_rec_ok_streak(g_rec), gk3_rec_flags(g_rec));
+    if (!e)
+        g_rec_written = true;
     return e;
 }
 
-/* 不启动 Android 的出口（第三方 recovery 条目，按键菜单里的恢复模式、第三方 Recovery、其他系统、关机）不写 GK3 记录：
- * boot_streak、分派计数都不动。第一级拒绝并标为不可启动的槽（gk3.s1bad，rec_prepare 已把它们加进 g_rec）却只有这一次
- * 能记下 —— BCAB 里的标记是持久的，下一次第一级不再选它，也就不再报。有这几笔时写一次记录，别的不改 */
+/* 不启动 Android 的出口不写 GK3 记录：boot_streak、分派计数都不动。第一级拒绝并标为不可启动的槽（gk3.s1bad，
+ * rec_prepare 已把它们加进 g_rec）却只有这一次能记下 —— BCAB 里的标记是持久的，下一次第一级不再选它，也就不再报。
+ * 有这几笔时写一次记录，别的不改。调用的地方：第三方 recovery 条目，按键菜单里的恢复模式、第三方 Recovery、其他系统、
+ * 关机，以及 fail-open（rec_s1bad_failopen） */
 static void rec_s1bad(const char *what)
 {
     if (!opt.observe && s1.via && s1.i.n_bad)
         rec_write(what);
+}
+
+/* fail_open 调用（README §5.6）：fail-open 菜单里的每一项（重试、恢复模式、第三方 Recovery、其他系统、关机）都只经
+ * fail_open 进来，在这里写一次就都记下了。只在记录已备好（rec_prepare）、这次运行还没写成过时写：rec_android、
+ * commit_*、rec_s1bad 写过的不再写。fail_open 会从 fail-open 菜单里重入：每次运行只试一次。刚写 misc 失败的两处
+ * （BCAB、check_boot 的不可启动标记）不写；以后格式的记录不写；观察模式不写（rec_s1bad） */
+static void rec_s1bad_failopen(void)
+{
+    static bool once;
+    if (once || !g_rec_prepared || g_rec_written || g_rec_frozen || g_misc_failed)
+        return;
+    once = true;
+    rec_s1bad("fail-open");
 }
 
 /* 启动 Android 的那一次（动作模式）：boot_streak +1、ok_streak、回落事件、分派关时的 BCB 记录。bcb_done = 这份 BCB
@@ -1228,8 +1251,10 @@ static void check_boot(uint8_t *copy, uint8_t merge, gk3_sel *s)
         gk3_err we = misc_write(GK3_MISC_BCAB_OFF, copy, 32, bback);
         if (!we && gk3_bcab_validate(bback))
             we = GK3_ECRC;
-        if (we)
+        if (we) {
+            g_misc_failed = true;
             fail_open("boot", "%s (marking _%c unbootable could not be written: %s)", e, 'a' + bad, gk3_strerror(we));
+        }
         notable("boot_%c content error (%s): _%c marked unbootable, event boot_corrupt (aux %u); restarting so that "
                 "the first stage selects the slot again", 'a' + bad, e, 'a' + bad, boot.bad);
         rec_write("boot-corrupt");
@@ -1631,10 +1656,12 @@ static void step_misc(void)
             gk3_err e = misc_write(GK3_MISC_BCAB_OFF, copy, 32, back);
             if (!e && gk3_bcab_validate(back))
                 e = GK3_ECRC;
-            if (e)
+            if (e) {
+                g_misc_failed = true;
                 fail_open("misc-write", "BCAB _%c tries %u -> %u%s: %s (efi %s)", 'a' + s.slot, s.tries_before,
                           s.tries_after, g_bcab_dirty ? ", the other slot marked unbootable" : "", gk3_strerror(e),
                           gk3_efi_strerror(disk.ctx.last_err));
+            }
             hex_str(back, 32, hx, sizeof(hx));
             if (s.decremented) {
                 gk3_logf("misc: wrote +0x800: _%c tries %u -> %u%s (read back OK, crc OK; bcab %s)\n", 'a' + s.slot,

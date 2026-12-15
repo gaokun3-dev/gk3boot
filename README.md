@@ -317,7 +317,7 @@ efi        /EFI/gk3boot/gk3boot.efi
    - 直连条目不经过第二级，写这些条目的程序按同一判据（同一个`gk3_ramdisk_scan`）在`options`里加上该参数：执行端`flash:boot_x`后的ESP同步（§6.5）与OTA postinstall在旧布局上的同步（§2.3）。
    - 支持gzip（缺省）、lz4 legacy（`BOARD_RAMDISK_USE_LZ4`）与不压缩的newc cpio；多个gzip成员、多份cpio首尾相接时按内核解initramfs的方式依次读取。修改ramdisk的压缩方式之前须先让第二级支持新格式，否则会按旧结构处理：正常启动不加该参数，启动后进入的是recovery。
    - 解压使用64 KiB环形窗口，要找的文件名都已见到即停止；不核对gzip的CRC32（整份`boot_x`已核对过SHA-1）。mkbootfs按名字排序写入条目，`first_stage_ramdisk/`排在前面，正常启动只需解压几KB。
-7. **动作模式的GK3记录**：`boot_streak +1`（开机完成由HAL清零），回落、BCB等事件追加进事件环，`gk3.s1bad`的每一项补记`boot_corrupt`，写入`last_slot`，清零停用字段，本版不认识的字节原样带过；写后读回，写不进去只记日志、照常启动（记录是参考信息）。记录的版本号不是1时不重建、不写（§3.3）。不启动Android的出口（第三方Recovery条目，按键菜单里的恢复模式、第三方Recovery、其他系统与关机）不写记录；`gk3.s1bad`有项时例外，写一次记下这几条事件，`boot_streak`与分派计数不动：BCAB里的标记是持久的，第一级下一次不会再报这一槽。
+7. **动作模式的GK3记录**：`boot_streak +1`（开机完成由HAL清零），回落、BCB等事件追加进事件环，`gk3.s1bad`的每一项补记`boot_corrupt`，写入`last_slot`，清零停用字段，本版不认识的字节原样带过；写后读回，写不进去只记日志、照常启动（记录是参考信息）。记录的版本号不是1时不重建、不写（§3.3）。不启动Android的出口（第三方Recovery条目，按键菜单里的恢复模式、第三方Recovery、其他系统与关机，以及fail-open，§5.6）不写记录；`gk3.s1bad`有项而这次运行还没写过记录时例外，写一次记下这几条事件，`boot_streak`与分派计数不动：BCAB里的标记是持久的，第一级下一次不会再报这一槽。刚写`misc`失败而fail-open时不再写。
 
 ### 5.3 `boot_x`损坏时换槽
 
@@ -365,7 +365,7 @@ efi        /EFI/gk3boot/gk3boot.efi
 
 可恢复的处理（换槽、进执行端）都做过之后仍无法启动Android时（执行端不可用、`boot_x`都已损坏或无法读取、交接返回、选项不合法、未找到盘等），第二级：
 
-1. 记日志并写入ESP（§5.9）。
+1. 记日志并写入ESP（§5.9）；第一级拒绝的槽（`gk3.s1bad`）还没记进GK3记录时写一次（§5.2第7条）。
 2. 打开屏幕输出（动作模式平时不在屏幕上输出文字），在ConOut上显示原因。
 3. 有GOP时显示fail-open菜单：上方为标题"无法启动 Android / Android cannot be started"与原因（ASCII，按屏宽折行，最多4行），下方为§5.5中当时可用的项。"启动 Android"在这里表示重试：预置`LoaderEntryOneShot`（§5.7）后冷复位。选恢复模式、刷机模式、第三方Recovery后若再次失败，回到本菜单并换成新的原因。输入与300秒无输入关机同§5.5。
 4. 没有GOP时原因已在ConOut上，关闭看门狗与EC开机看门狗（§5.5），60秒后关机。
@@ -508,7 +508,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的硬件探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省49个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
+# 第一级与第二级：QEMU端到端（缺省50个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
 # build/里已有fastboot.img与测试内核时另有exec-*）
 bash scripts/test-boot.sh
 

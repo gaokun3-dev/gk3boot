@@ -136,6 +136,8 @@
 #   s1-bad-poweroff     active 槽 _b 的镜像没有 second 段 → 第一级标 _b 不可启动（gk3.s1bad=b6）、加载 _a 的第二级 →
 #                       menupick=poweroff：关机之前照样把 boot_corrupt 写进 GK3 记录，boot_streak 不动
 #   s1-bad-fox          同上，条目是第三方 Recovery（gk3.initrd=）→ 用 boot_a 的内核启动 ESP 上的 ramdisk，交接之前写记录
+#   s1-bad-failopen     第一级同 s1-bad-poweroff；条目带 gk3.action=fastboot、第二级没有嵌入执行端 → fail-open（menupick=poweroff）
+#                       → 关机；fail-open 时照样写记录
 #   s1-refund-recovery  _b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot → 第二级交给 recovery
 #                       之前把这一次还回去（README §5.5）：BCAB 回到 15/6，misc 逐字节不变，OneShot 照常留给 recovery
 #   s1-refund-poweroff  _b 15/6 未成功，menupick=poweroff → 第一级扣到 5 → 第二级还回这一次、撤销第一级预置的 OneShot 后
@@ -171,7 +173,8 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fastboot-none menu-fox menu-fox-absent failopen-menu
           failopen-keys failopen-handoff
           s1-boot s1-options s1-tried s1-bcb s1-nos2 s1-abi1 s1-s2-return s1-merging-other s1-s2-reset s1-record-newer
-          s1-none s1-longopts s1-tab s1-badopt s1-bad-poweroff s1-bad-fox s1-refund-recovery s1-refund-poweroff)
+          s1-none s1-longopts s1-tab s1-badopt s1-bad-poweroff s1-bad-fox s1-bad-failopen
+          s1-refund-recovery s1-refund-poweroff)
     [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ] && SCEN+=(visor-boot visor-oneshot visor-menu-force visor-other)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
@@ -1549,6 +1552,35 @@ EOF
                --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK_FOX")
             M=(--bcab "a=14/1/ok b=15/0" --rec-streak 0 --rec-flags 0 --rec-events 1 --rec-event boot_corrupt:b:6)
             act_run "$s" "$d" 1; } ;;
+    s1-bad-failopen)
+        say "s1-bad-failopen：active 槽 _b 的镜像没有 second 段 → 第一级标 _b 不可启动、加载 _a 的第二级；条目带 gk3.action=fastboot，"
+        say "  第二级没有嵌入执行端 → fail-open（menupick=poweroff）→ 关机；fail-open 时照样把 boot_corrupt 写进 GK3 记录"
+        s1fresh "$d" "gk3.action=fastboot gk3.menupick=poweroff" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --misc "$P/misc-b-active.bin" --second-b none && {
+            r=0
+            Q=()
+            s1_run "$s" "$d" 1 || r=1
+            s1_boot "$s" "$d" 1 --version "$BOOT_VERSION" --kind failopen --stage executor --mode action \
+                --load-options "$(s1opts "gk3.action=fastboot gk3.menupick=poweroff" a boot 0 b6)" \
+                --decision "boot slot=_a active=_b fallback=1" \
+                --log-has '^note: s1: the first stage refused boot_b \(no-gk3boot, aux 6\) and marked it unbootable$' \
+                --log-has '^gk3rec: written \(fail-open\), boot_streak=0 ok_streak=0 flags=0x0 \(read back OK\)$' || r=1
+            t "ESP 日志：fail-open → 写记录 → 菜单选关机，依次出现；记录只写了一次" python3 - "$d/log-1.txt" <<'EOF'
+import sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+def at(p):
+    return next(i for i, x in enumerate(L) if x.startswith(p))
+a = at("!! FAIL-OPEN at executor: ")
+b = at("gk3rec: written (fail-open), ")
+c = L.index("fail-open: gk3.menupick=poweroff")
+assert a < b < c, (a, b, c)
+assert len([x for x in L if x.startswith("gk3rec: written")]) == 1
+EOF
+            [ $? = 0 ] || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=14/1/ok b=15/0" \
+                --rec-streak 0 --rec-flags 0 --rec-events 1 --rec-event boot_corrupt:b:6 || r=1
+            [ $r = 0 ]; } ;;
     s1-refund-recovery)
         say "s1-refund-recovery：_b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot；第二级交给"
         say "  recovery 之前把这一次还回去（6），misc 逐字节不变"
