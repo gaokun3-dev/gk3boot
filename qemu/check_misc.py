@@ -2,10 +2,11 @@
 """判 gk3boot 一次启动前后 misc（前 64 KiB）的变化 —— 动作模式的写盘范围与内容（写盘范围要最小）。
 
   check_misc.py BEFORE.bin AFTER.bin [--bcab 'a=14/1/ok b=15/2'] [--rec-streak N] [--rec-flags N]
-                [--rec-event fallback:a:1] [--rec-has-event s2_fallback:-:9 ...] [--rec-events N] [--rec-bcb-seen]
-                [--rec-retired-zero] [--unchanged] [--s2 cur=V --s2 state=pending ...] [--s2-absent] [--s2-unchanged]
+                [--rec-event fallback:a:1] [--rec-has-event boot_corrupt:b:6 ...] [--rec-events N] [--rec-bcb-seen]
+                [--rec-retired-zero] [--rec-unchanged] [--unchanged] [--s2 last=1 ...] [--s2-absent] [--s2-unchanged]
 
-只准动两处：BCAB 的槽位字段与 CRC（misc+2048 的 12–15、28–31 字节）、GK3 记录（misc+8192 起 2048 字节）。
+只准动两处：BCAB 的槽位字段与 CRC（misc+2048 的 12–15、28–31 字节；第一级扣 tries、标不可启动，第二级扣 tries、
+标不可启动都只写这几个字节）、GK3 记录（misc+8192 起 2048 字节，只有第二级写）。
 BCB（0–2047）、BCAB 其余字节、16 KiB 起的系统区（含 virtual_ab）一个字节都不能变。
 解码在这里用 Python 独立写一遍（boot_control_definition.h 的位号、README §3.3 的 GK3 布局），不调 libgk3core。
 """
@@ -18,7 +19,8 @@ fails = 0
 EV = {1: "fallback", 2: "boot_corrupt", 3: "bcb_dropped", 4: "wipe_failed", 5: "refused_merging", 6: "bootloop",
       7: "noslot", 8: "migrated", 9: "bcb_ignored",
       10: "default_reset", 11: "intent_dropped", 12: "to_windows", 13: "default_set",   # 10–13：停用的双系统事件
-      14: "recovery_loop", 15: "s2_trial_failed", 16: "s2_fallback"}   # 15–16：两级加载
+      14: "recovery_loop",
+      15: "s2_trial_failed", 16: "s2_fallback"}   # 15–16：停用的事件（第二级放在 ESP 版本目录里时的两级加载）
 
 
 def ok(cond, what):
@@ -56,19 +58,16 @@ def rec(m):
         if s:
             evs.append((s, EV.get(code, str(code)), slot, aux))
     return dict(valid=valid, flags=flags, streak=r[20], ok_streak=r[27], seq=seq, events=evs, dispatch=(r[23], r[25]),
-                bcb_seen=struct.unpack_from("<I", r, 356)[0], retired=(r[21], r[22], r[360], r[361], flags & 4),
-                s2=s2(r))
+                bcb_seen=struct.unpack_from("<I", r, 356)[0],
+                retired=(r[21], r[22], r[360], r[361], flags & 4, sum(1 for x in r[389:528] if x)), s2=s2(r))
 
 
 def s2(r):
-    """第二级版本块（gk3core.h，384–528），独立解码：magic "GK3V"、layout、试启动状态 / 次数 / 槽、req_id、两个版本串"""
+    """第二级版本块（gk3core.h，384–528），独立解码：magic "GK3V"、layout、528 的 last_slot（0 未知、1 = _a、2 = _b）。
+    389–527 停用（以前的试启动与当前版本），第二级写记录前清零"""
     if struct.unpack_from("<I", r, 384)[0] != 0x56334B47 or r[388] < 1:
         return None
-    def ver(o):
-        return bytes(r[o:o + 64]).split(b"\0")[0].decode("ascii", "replace")
-    return dict(layout=r[388], state={0: "none", 1: "pending", 2: "failed"}.get(r[389], "none"), left=r[390],
-                slot={0: "a", 1: "b"}.get(r[391], "any"), req="%016x" % struct.unpack_from("<Q", r, 392)[0],
-                trial=ver(400), cur=ver(464), last=r[528])
+    return dict(layout=r[388], last=r[528])
 
 
 def main():
@@ -88,10 +87,10 @@ def main():
     ap.add_argument("--rec-has-event", action="append", default=[],
                     help="事件环里有这样一条（不论新旧）code:slot:aux，如 s2_fallback:-:9")
     ap.add_argument("--rec-retired-zero", action="store_true",
-                    help="停用字段（21、22、360、361、flags bit2）全部清零（第二级写记录时清）")
+                    help="停用字段（21、22、360、361、flags bit2、版本块 389–527）全部清零（第二级写记录时清）")
+    ap.add_argument("--rec-unchanged", action="store_true", help="GK3 记录（misc+8 KiB 起 2 KiB）逐字节不变（第一级不写记录）")
     ap.add_argument("--s2", action="append", default=[],
-                    help="第二级版本块的字段 = 值：cur trial state(none|pending|failed) left slot(a|b|any) req(16 位十六进制) "
-                         "last layout")
+                    help="第二级版本块的字段 = 值：last（0 未知、1 = _a、2 = _b）、layout")
     ap.add_argument("--s2-absent", action="store_true", help="版本块不在（s2_magic 不对）")
     ap.add_argument("--s2-unchanged", action="store_true", help="版本块（384–528）逐字节不变")
     a = ap.parse_args()
@@ -153,7 +152,9 @@ def main():
     for spec in a.rec_has_event:
         ok(any(e[1:] == ev_want(spec) for e in r["events"]), "事件环里有 %s" % spec)
     if a.rec_retired_zero:
-        ok(r["retired"] == (0, 0, 0, 0, 0), "停用字段 21、22、360、361 与 flags bit2 都是 0（得到 %s）" % (r["retired"],))
+        ok(r["retired"] == (0, 0, 0, 0, 0, 0),
+           "停用字段 21、22、360、361、flags bit2 与版本块 389–527 都是 0（得到 %s，最后一项是 389–527 里非零的字节数）"
+           % (r["retired"],))
     if a.rec_dispatch:
         w, n = (int(x) for x in a.rec_dispatch.split(":"))
         ok(r["dispatch"] == (w, n), "分派记录 why=%d count=%d（得到 %s）" % (w, n, r["dispatch"]))
@@ -164,6 +165,8 @@ def main():
         print("  版本块：前 %s\n          后 %s" % (rec(b)["s2"], r["s2"]))
     if a.s2_absent:
         ok(r["s2"] is None, "版本块不在")
+    if a.rec_unchanged:
+        ok(b[8192:10240] == c[8192:10240], "GK3 记录逐字节不变")
     if a.s2_unchanged:
         ok(b[8192 + 384:8192 + 529] == c[8192 + 384:8192 + 529], "版本块（384–528）逐字节不变")
     if a.s2:

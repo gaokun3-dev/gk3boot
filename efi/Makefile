@@ -156,7 +156,7 @@ $(B)/gk3-fake-android.so: $(B)/qemu/fake-android.o $(LIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 # 同一份源码换个标记，冒充 ESP 上的 \EFI\Microsoft\Boot\bootmgfw.efi：外层把它自动发现为 Windows 启动管理器的条目
-# （systemd-boot 的 auto-windows、Visor 的 windows-boot-manager），qemu/run-boot-tests.sh 的 boot-corrupt-trial-default
+# （systemd-boot 的 auto-windows、Visor 的 windows-boot-manager），qemu/run-boot-tests.sh 的 boot-corrupt-default、s1-s2-reset
 # 与 visor-* 用它当"默认项是别的系统"，误启动了它时串口上有 GK3-FAKE-WINDOWS
 $(B)/qemu/fake-windows.o: $(GK3)/qemu/fake-android.c $(GK3)/efi/lib/gk3efi.h
 	@mkdir -p $(dir $@)
@@ -165,7 +165,7 @@ $(B)/qemu/fake-windows.o: $(GK3)/qemu/fake-android.c $(GK3)/efi/lib/gk3efi.h
 $(B)/gk3-fake-windows.so: $(B)/qemu/fake-windows.o $(LIB_OBJ) $(CORE_OBJ)
 	$(LD) $(LDFLAGS) $^ -o $@ $(LIBS)
 
-# 假第二级（测第一级，qemu/run-boot-tests.sh 的 s1-*、legacy-*）：同一份源码编三份
+# 假第二级（测第一级，qemu/run-boot-tests.sh 的 s1-*、visor-boot；放进 boot_x 的 second 段）：同一份源码编三份，各带第二级的标记
 $(B)/qemu/fake-s2-print.o $(B)/qemu/fake-s2-return.o $(B)/qemu/fake-s2-reset.o: $(GK3)/qemu/fake-s2.c $(GK3)/efi/lib/gk3efi.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DGK3_FAKE_S2_MODE=$(if $(findstring print,$@),0,$(if $(findstring return,$@),1,2)) -c $< -o $@

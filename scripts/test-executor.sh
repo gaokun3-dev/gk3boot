@@ -7,7 +7,8 @@
 #
 # 步骤：① 打 fastboot.img（真 gk3-fastbootd 用 musl 编进去，scripts/build-fastboot-img.sh）；
 #       ② fbi 容器里取 Debian 测试内核 + 模块进 build/cache-fbi/（initramfs/test/run-tests.sh --prep）；
-#       ③ gk3boot 容器里编 gk3boot.efi、造测试盘（ESP 上放 fastboot.img + 测试 overlay）、QEMU + AAVMF + systemd-boot，
+#       ③ gk3boot 容器里编 gk3boot.efi，另编一份嵌入执行端（fastboot.img + 测试 overlay）的第二级放进 boot_x 的 second 段，
+#          造测试盘、QEMU + AAVMF + systemd-boot，
 #          宿主侧（容器里）用真 fastboot 经 TCP（gk3.fbtcp=1）对执行端发命令（scripts/test-boot.sh）。
 # 要 docker（本机 colima）。与别的会话共用 colima 时：GK3_DOCKER_PREFIX=s7c- 给镜像 / 容器名加前缀。
 # 不碰设备、不碰构建机。

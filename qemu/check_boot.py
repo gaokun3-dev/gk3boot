@@ -6,7 +6,7 @@
                 [--decision 'boot slot=_b active=_b fallback=0'] [--would-write '_b tries 6 -> 5']
                 [--dt-marker STR --initrd-marker STR] [--stage misc|boot] [--proc-vector FILE]
                 [--mode observe|action] [--streak N] [--no-log] [--log-has 正则 ...]
-                [--load-options 第二级收到的 LoadOptions] [--entry 条目文件名 --dispatch-default 0]
+                [--load-options 第二级收到的 LoadOptions] [--executor]
 
 mode：
   observe   观察模式：每次都有 ESP 日志，屏幕上也有
@@ -20,9 +20,11 @@ kind：
   failopen  gk3boot 在 --stage 失败（README §5.6）：写日志、原因上屏幕、显示 fail-open 菜单；gk3.menupick（--failopen-pick，
             缺省 poweroff）当作在菜单里选的项。poweroff：由 gk3boot 关机，不写 OneShot、不复位，之后什么也不启动
 
-经第一级时 cmdline 的 androidboot.gk3boot.s1 / dir / trial / s1why 从期望的 LoadOptions（--load-options，缺省是
-manifest 里条目的 options）里的 gk3.s1 / gk3.ver / gk3.trial / gk3.s1why 推出。--entry 只给 v0.3.0 发布版的第二级用
-（legacy-* 场景）：它不认第一级的键，cmdline 带的是 androidboot.gk3boot.entry；它的分派开关缺省为 0（--dispatch-default 0）。
+经第一级（第一级 ABI 2）：期望的 LoadOptions（--load-options，缺省是 manifest 里条目的 options）里有 gk3.s1 时，
+日志里的 "s1: first stage …" 一行（槽、种类、tries 是否已由第一级扣过）从 gk3.s1 / gk3.s1slot / gk3.s1sel / gk3.s1tried
+推出，"decision:" 一行末尾多 " (from the first stage)"，cmdline 多 androidboot.gk3boot.s1。第一级扣过 tries
+（gk3.s1tried=1）时它已预置 LoaderEntryOneShot，第二级只记下（adopt_s1_oneshot），fail-open 后关机时撤销。
+--executor：第二级构建时嵌入了执行端，cmdline 多 androidboot.gk3boot.executor=1。
 
 cmdline 的期望值在这里用 Python 独立算一遍（mkbootimg 拼法 + 同名键去重 + 按 README §5.4 的顺序追加），
 不调 libgk3core —— 两边各算各的再对拍。逐条打印断言；有一条不过就退出码 1。
@@ -36,7 +38,8 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Za-z0-9]|\x1b[=>]|\r")
 OURS = ("androidboot.slot_suffix", "androidboot.bootloader", "androidboot.gk3boot.event",
         "androidboot.gk3boot.entry", "androidboot.gk3boot.s1", "androidboot.gk3boot.dir", "androidboot.gk3boot.trial",
         "androidboot.gk3boot.s1why", "androidboot.gk3boot.mode", "androidboot.gk3boot.streak",
-        "androidboot.gk3boot.dispatch", "androidboot.serialno", "androidboot.force_normal_boot")
+        "androidboot.gk3boot.dispatch", "androidboot.gk3boot.executor", "androidboot.serialno",
+        "androidboot.force_normal_boot")      # entry / dir / trial / s1why：以前的键，boot.img 里有也去掉
 FIXTURE_SERIAL = "GK3FIXTURE01"     # qemu_run.py给QEMU的-smbios type=1,serial=
 
 fails = 0
@@ -83,34 +86,28 @@ def opt_val(opts, k):
     return None
 
 
-def expected_cmdline(base, slot, version, event, entry, mode="observe", streak=None, dispatch=False, fnb=False, s1=None):
+def expected_cmdline(base, slot, version, event, mode="observe", streak=None, dispatch=False, fnb=False, s1=None,
+                     executor=False):
     has_drm = any(key(x) == "drm_client_lib.active" for x in tokens(base))
     has_quiet = any(key(x) == "quiet" for x in tokens(base))
     t = [x for x in tokens(base) if key(x) not in OURS]
     t += ["androidboot.slot_suffix=_" + slot, "androidboot.bootloader=gk3boot-" + version,
           "androidboot.gk3boot.event=" + event]
-    if entry:
-        t.append("androidboot.gk3boot.entry=" + entry)       # v0.3.0 发布版
     if s1:
-        # 经第一级时 s1 与 dir，试启动另有 trial=1，有 gk3.s1why 时原样传
-        t.append("androidboot.gk3boot.s1=" + s1["s1"])
-        if s1.get("dir"):
-            t.append("androidboot.gk3boot.dir=" + s1["dir"])
-        if s1.get("trial"):
-            t.append("androidboot.gk3boot.trial=1")
-        if s1.get("s1why"):
-            t.append("androidboot.gk3boot.s1why=" + s1["s1why"])
+        t.append("androidboot.gk3boot.s1=" + s1["s1"])   # 经第一级：第一级的版本
     t.append("androidboot.gk3boot.mode=" + mode)
     if streak is not None:
         t.append("androidboot.gk3boot.streak=%d" % streak)
     if dispatch:
         t.append("androidboot.gk3boot.dispatch=1")   # 动作模式且分派开着
+    if executor:
+        t.append("androidboot.gk3boot.executor=1")   # 第二级带执行端（HAL 据此决定"重启到 Fastboot"能不能用）
     t.append("androidboot.serialno=" + FIXTURE_SERIAL)
     if fnb:
         t.append("androidboot.force_normal_boot=1")  # boot_x带recovery（first_stage_ramdisk/）且不是进recovery
-    # README §5.10：正常启动 Android（不是 recovery、第三方 Recovery，也不是 v0.3.0 发布版）时屏幕上不出现文字：
+    # README §5.10：正常启动 Android（不是 recovery、第三方 Recovery）时屏幕上不出现文字：
     # 内核不建 DRM 客户端、EFI stub 不打字；boot.img 里已有的键照它的
-    if not entry and event not in ("recovery", "menu-recovery", "fox"):
+    if event not in ("recovery", "menu-recovery", "fox"):
         if not has_drm:
             t.append("drm_client_lib.active=")
         if not has_quiet:
@@ -138,14 +135,12 @@ def main():
     ap.add_argument("--int-log", help="real：QEMU -d int 的记录")
     ap.add_argument("--espfull", action="store_true", help="ESP 写满：没有日志文件，改读屏幕（串口）上的那份")
     ap.add_argument("--mode", default="observe", choices=["observe", "action"])
-    ap.add_argument("--entry", help="v0.3.0 发布版的第二级：期望的 androidboot.gk3boot.entry（它不认第一级的键）")
-    ap.add_argument("--dispatch-default", type=int, default=1, choices=[0, 1],
-                    help="第二级编译期的分派开关缺省值（本版 1；v0.3.0 发布版 0）")
+    ap.add_argument("--executor", action="store_true", help="第二级嵌入了执行端：cmdline 多 androidboot.gk3boot.executor=1")
     ap.add_argument("--streak", type=int, help="动作模式：期望的 androidboot.gk3boot.streak")
     ap.add_argument("--no-log", action="store_true", help="动作模式正常路径：这次启动 ESP 上没有新日志")
     ap.add_argument("--log-has", action="append", default=[], help="日志里必须有的行（正则，多次）")
     ap.add_argument("--failopen-pick", default="poweroff", help="fail-open 菜单上 gk3.menupick 选的项（缺省 poweroff）")
-    ap.add_argument("--load-options", help="期望的 load_options 行（缺省 = manifest 里条目的 options；经第一级时它在后面加了 gk3.s1* 等键）")
+    ap.add_argument("--load-options", help="期望的 load_options 行（缺省 = manifest 里条目的 options；经第一级时它在后面加了 gk3.s1* 键）")
     ap.add_argument("--force-normal-boot", action="store_true",
                     help="cmdline最后多一项androidboot.force_normal_boot=1（boot_x是recovery-as-boot结构的正常启动）")
     a = ap.parse_args()
@@ -162,14 +157,12 @@ def main():
             re.search(r"^!! no log file \(screen only\); continuing$", s, re.M)
         ok(bool(has_full), "屏幕上记了 \"!! log: ESP free space … not writing\" 并继续（满盘上不建目录，免得 FAT 驱动写坏 ESP）")
         lg = s
-    entry = a.entry
     action = a.mode == "action"
     lo = a.load_options if a.load_options is not None else m.get("gk3boot_options", "")
     s1 = None
-    if not entry and opt_val(lo, "gk3.s1"):
-        why = opt_val(lo, "gk3.s1why")
-        s1 = dict(s1=opt_val(lo, "gk3.s1"), dir=opt_val(lo, "gk3.ver"), trial=opt_val(lo, "gk3.trial") == "1",
-                  s1why=why)
+    if opt_val(lo, "gk3.s1"):
+        s1 = dict(s1=opt_val(lo, "gk3.s1"), slot=opt_val(lo, "gk3.s1slot"), sel=opt_val(lo, "gk3.s1sel"),
+                  tried=opt_val(lo, "gk3.s1tried") == "1")
 
     def has(text, pat, what=None):
         mm = re.search(pat, text, re.M)
@@ -187,15 +180,18 @@ def main():
         print("gk3boot 的日志（%s，%d 字节）：" % ("屏幕" if a.espfull else "ESP 上 " + a.logfile.split("/")[-1], len(lg)))
         ok(len(lg) > 0, "日志在")
     if lg:
-        # 0.3.0 及更早的发布版在括号里多一段说明（legacy 场景跑的是它）
-        has(lg, r"^gk3boot %s  \((S5: )?observe \+ action modes" % re.escape(a.version), "版本串 %s" % a.version)
+        has(lg, r"^gk3boot %s  \(observe \+ action modes\)$" % re.escape(a.version), "版本串 %s" % a.version)
         has(lg, r"^watchdog: 120 s armed$", "看门狗 120 秒")
         has(lg, r'^load_options: "%s"$' % re.escape(lo), "收到的 options：%s" % lo)
         if s1:
-            has(lg, r"^s1: first stage %s, version directory %s, trial %u, s1why %s; " % (
-                re.escape(s1["s1"]), re.escape(s1["dir"] or "-"), s1["trial"], re.escape(s1["s1why"] or "-")),
-                "经第一级：%s" % s1)
-        elif not entry:
+            has(lg, r"^s1: first stage %s: slot _%s \(%s\), tries %s; second stage entered at \d+ ms on the generic timer$" % (
+                re.escape(s1["s1"]), s1["slot"], re.escape(s1["sel"] or ""),
+                "decremented and written by the first stage" if s1["tried"] else "not decremented by the first stage"),
+                "经第一级：槽 _%s（%s），tries %s" % (s1["slot"], s1["sel"], "第一级已扣" if s1["tried"] else "第一级没扣"))
+            if s1["tried"] and action:
+                has(lg, r"^oneshot: LoaderEntryOneShot=\S+ written by the first stage \(the slot is still being verified\)$",
+                    "第一级扣过 tries、预置了 LoaderEntryOneShot：第二级记下（关机时好撤销）")
+        else:
             has(lg, r"^s1: not loaded by the first stage \(no gk3\.s1\)$", "不经第一级")
         has(lg, r"^mode: %s dispatch=" % a.mode, "%s模式" % ("动作" if action else "观察"))
     for pat in a.log_has:
@@ -204,7 +200,8 @@ def main():
         has(lg, r"^disk: gpt [0-9a-f-]{36}, \d+ partitions, misc/boot_a/boot_b/super/userdata unique, esp=p1 ",
             "定位本盘 + 主 GPT + 五个名字唯一 + ESP 对得上")
     if a.decision:
-        has(lg, r"^decision: %s$" % re.escape(a.decision), "选槽决策：%s" % a.decision)
+        dec = a.decision + (" (from the first stage)" if s1 else "")
+        has(lg, r"^decision: %s$" % re.escape(dec), "选槽决策：%s" % dec)
     if a.would_write:
         has(lg, r"^would \(action\): write misc\+0x800: %s \(NOT written; " % re.escape(a.would_write),
             "动作模式会扣 tries：%s（观察模式没写）" % a.would_write)
@@ -213,7 +210,15 @@ def main():
         has(lg, r"^!! FAIL-OPEN at %s: " % re.escape(a.stage), "在 %s 这一步 fail-open" % a.stage)
         has(lg, r"^gk3boot\.result=fail-open stage=%s " % re.escape(a.stage), "结果行 result=fail-open stage=%s" % a.stage)
         ok("handoff: LoadImage" not in lg, "没走到交接")
-        ok("LoaderEntryOneShot" not in lg, "没有写 LoaderEntryOneShot（fail-open 不把它写成别的条目）")
+        if s1 and s1["tried"] and action:
+            # 第一级扣 tries 时预置的那一份：fail-open 不另写，菜单里关机时撤销（README §5.7）
+            ok(not re.search(r"^oneshot: LoaderEntryOneShot=.* written before ", lg, re.M),
+               "fail-open 没有另写 LoaderEntryOneShot")
+            if a.failopen_pick == "poweroff":
+                has(lg, r"^oneshot: LoaderEntryOneShot=\S+ \(written in this run\) deleted before power off$",
+                    "关机之前撤销第一级预置的 LoaderEntryOneShot")
+        else:
+            ok("LoaderEntryOneShot" not in lg, "没有写 LoaderEntryOneShot（fail-open 不把它写成别的条目）")
         print("串口输出：")
         p1 = pos(s, r"^!! FAIL-OPEN at %s" % re.escape(a.stage))
         ok(p1 >= 0, "屏幕上有 FAIL-OPEN（动作模式平时不上屏幕，fail-open 时上）")
@@ -231,8 +236,8 @@ def main():
     base = bootimg_cmdline(a.bootimg)
     # 分派开（编译期缺省 1；条目 options 里 gk3.dispatch=0|1 优先）且动作模式 ⇒ 多一项 androidboot.gk3boot.dispatch=1
     dv = opt_val(lo, "gk3.dispatch")
-    disp = a.mode == "action" and (dv == "1" if dv in ("0", "1") else a.dispatch_default == 1)
-    want = expected_cmdline(base, slot, a.version, a.event, entry, a.mode, a.streak, disp, a.force_normal_boot, s1)
+    disp = a.mode == "action" and dv != "0"
+    want = expected_cmdline(base, slot, a.version, a.event, a.mode, a.streak, disp, a.force_normal_boot, s1, a.executor)
     if lg:
         has(lg, r"^slot: _%s \(" % slot, "启动 _%s" % slot)
         has(lg, r"^boot_%s: read [\d.]+ ms, sha1\(id\) [\d.]+ ms: OK$" % slot, "boot_%s 整份读进来、SHA1(id) 与头一致" % slot)
@@ -253,13 +258,13 @@ def main():
     else:
         got = want
     if action:
-        ok(not re.search(r"^gk3boot \S+  \((S5: )?observe \+ action modes|^disk: gpt |^decision: ", s, re.M),
+        ok(not re.search(r"^gk3boot \S+  \(observe \+ action modes|^disk: gpt |^decision: ", s, re.M),
            "动作模式正常路径屏幕上一行不打")
 
     if a.kind == "real":
         print("串口与 QEMU 异常记录（真 gaokun3 内核）：")
         ok(not re.search(r"FAIL-OPEN|StartImage returned", s), "StartImage 没有返回（没有 fail-open）")
-        ok(len(re.findall(r"^gk3boot \S+  \((S5: )?observe \+ action modes", s, re.M)) == 1, "gk3boot 只跑了一次（机器没有复位回来）")
+        ok(len(re.findall(r"^gk3boot \S+  \(observe \+ action modes", s, re.M)) == 1, "gk3boot 只跑了一次（机器没有复位回来）")
         it = open(a.int_log, "rb").read().decode("utf-8", "replace") if a.int_log else ""
         mm = re.search(r"ELR (0xffff[0-9a-f]+)", it)
         ok(mm is not None, "CPU 跑进了内核虚拟地址（%s）：zboot 解压、ExitBootServices、进内核都发生了"
@@ -289,7 +294,7 @@ def main():
     print("串口输出（测试 initramfs 的 /init）：")
     has(s, r"^GK3-INIT hello from the fixture initramfs", "内核起来、跑到了 initramfs 的 /init")
     mm = has(s, r"^GK3-INIT cmdline=(.*)$", "/init 打出 /proc/cmdline")
-    ok(mm is not None and mm.group(1).strip() == want, "内核的 /proc/cmdline == 独立算出的期望（slot / event / entry / mode%s）"
+    ok(mm is not None and mm.group(1).strip() == want, "内核的 /proc/cmdline == 独立算出的期望（slot / event / mode%s）"
        % (" / streak=%d" % a.streak if a.streak is not None else "") + ("" if mm is None or mm.group(1).strip() == want
                                                                        else "\n      得到 %s\n      期望 %s" % (mm.group(1).strip(), want)))
     mm = has(s, r"^GK3-INIT dt_marker=(.*)$", "/init 打出 dtb 标记")
