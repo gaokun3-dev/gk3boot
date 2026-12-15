@@ -232,19 +232,19 @@ static void bad_slot(unsigned slot, uint8_t why)
 }
 
 /* LoaderEntryOneShot = LoaderEntrySelected（第二级 preset_oneshot 的同一规则：外层支持 ENTRY_ONESHOT、
- * LoaderEntrySelected 是纯 ASCII）。写不进去照常往下走 */
-static void preset_oneshot(void)
+ * LoaderEntrySelected 是纯 ASCII）。写不进去照常往下走；返回是否写入 */
+static bool preset_oneshot(void)
 {
     static char sel[96];
     uint64_t f = 0;
     if (!gk3_bli_features(&f) || !(f & GK3_BLI_FEAT_ENTRY_ONESHOT))
-        return;
+        return false;
     if (EFI_ERROR(gk3_bli_get(u"LoaderEntrySelected", sel, sizeof(sel))) || !sel[0])
-        return;
+        return false;
     for (const char *c = sel; *c; c++)
         if (*c == '?')
-            return;
-    (void)gk3_bli_set(u"LoaderEntryOneShot", sel);
+            return false;
+    return !EFI_ERROR(gk3_bli_set(u"LoaderEntryOneShot", sel));
 }
 
 /* ------------------------------------------------------------------ 终止路径 */
@@ -373,7 +373,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         size_t len = 0;
         void *pages = NULL;
         size_t pl = 0;
-        unsigned slot;
+        unsigned slot, src;
         const char *e;
         gk3_sel sel;
 
@@ -382,6 +382,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
             /* 强制槽（测试用）：只试这一槽，不扣、不标 */
             slot = (unsigned)opt.force_slot;
             info.sel = GK3_S1SEL_FORCED;
+            src = slot;
             if ((e = load_s2(slot, &img, &len, &pages, &pl, ver)) != NULL) {
                 note(slot, "%s (forced by gk3.slot)", e);
                 terminal();
@@ -391,6 +392,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
             slot = sel.slot;
             if (sel.kind == GK3_SEL_BOOT) {
                 info.sel = GK3_S1SEL_BOOT;
+                src = slot;
                 if ((e = load_s2(slot, &img, &len, &pages, &pl, ver)) != NULL) {
                     note(slot, "%s: marked unbootable", e);
                     bad_slot(slot, GK3_BOOTC_NO_S2);
@@ -403,15 +405,18 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
                                                             : GK3_S1SEL_MERGING;
                 if (sel.kind == GK3_SEL_BCAB_INVALID)
                     slot = hint;
+                src = slot;
                 if ((e = load_s2(slot, &img, &len, &pages, &pl, ver)) != NULL) {
                     note(slot, "%s", e);
                     if ((e = load_s2(slot ^ 1, &img, &len, &pages, &pl, ver)) != NULL) {
                         note(slot ^ 1, "%s", e);
                         terminal();
                     }
-                    /* BCAB 无效时就启动有第二级的那一槽；noslot / merging 的槽号照旧（执行端自己找能用的内核） */
+                    /* 第二级来自另一槽。BCAB 无效时就启动这一槽；noslot / merging 的槽号照旧（执行端自己找能用的
+                     * 内核） */
+                    src = slot ^ 1;
                     if (sel.kind == GK3_SEL_BCAB_INVALID)
-                        slot ^= 1;
+                        slot = src;
                 }
             }
             /* 扣 tries：只为选出的、未标成功的槽，只在 BCB 为空的正常开机 */
@@ -427,10 +432,13 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
             gk3_memcpy(bc, m + GK3_MISC_BCAB_OFF, 32);
             bc_dirty = false;
         }
-        if (info.tried)
-            preset_oneshot();
-        uint8_t fail = start_s2(slot, img, len, ver);
+        bool oneshot = info.tried && preset_oneshot();
+        uint8_t fail = start_s2(src, img, len, ver);
         gk3_free_pages(pages, pl);
+        /* 为这一槽预置的 OneShot 撤销：之后选出的槽要是不扣 tries，第二级不知道有它，留着会让下一次开机绕过外层的
+         * 默认项（之后再扣 tries 时重新预置） */
+        if (oneshot)
+            (void)gk3_bli_set(u"LoaderEntryOneShot", NULL);
         if (info.sel != GK3_S1SEL_BOOT)
             terminal();
         bad_slot(slot, fail);

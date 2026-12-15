@@ -118,7 +118,10 @@
 #   s1-nos2             active 槽 _b（15/6 未成功）的镜像没有 second 段 → 第一级标 _b 不可启动（gk3.s1bad=b6）、启动 _a；
 #                       第二级记 boot_corrupt（_b，aux 6）与 fallback
 #   s1-abi1             同上，但 _b 的 second 段是标记写着 s1abi=1 的假第二级 → 同样拒绝（aux 6），假第二级一次也没起来
-#   s1-s2-return        _b 的 second 段是立即返回的假第二级 → 第一级扣过 tries 后加载它、它返回 → 标 _b 不可启动（aux 8）→ 启动 _a
+#   s1-s2-return        _b 的 second 段是立即返回的假第二级 → 第一级扣过 tries 后加载它、它返回 → 撤销预置的 OneShot、
+#                       标 _b 不可启动（aux 8）→ 启动 _a
+#   s1-merging-other    VAB 合并中、active 槽 _b 的镜像没有 second 段 → 第一级不标不扣，改加载 boot_a 的第二级（打印 FilePath
+#                       的假第二级）：gk3.s1slot=b gk3.s1sel=merging，虚拟路径是 \EFI\gk3boot\boot_a；misc 不变
 #   s1-s2-reset         _b 15/3、second 段是立即冷复位的假第二级、外层的默认项是 Windows：第 1–3 次开机第一级各扣 1、预置 OneShot
 #                       （复位后外层仍进 gk3-android.conf）→ 第 4 次 tries 用完，落到 _a（event=fallback）；Windows 一次也没启动
 #   s1-record-newer     记录的版本号是 2（以后的格式）→ 第二级不重建、不写；misc 逐字节不变
@@ -154,7 +157,8 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           rab-normal rab-recovery
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fastboot-none menu-fox menu-fox-absent failopen-menu
           failopen-keys failopen-handoff
-          s1-boot s1-options s1-tried s1-bcb s1-nos2 s1-abi1 s1-s2-return s1-s2-reset s1-record-newer s1-none)
+          s1-boot s1-options s1-tried s1-bcb s1-nos2 s1-abi1 s1-s2-return s1-merging-other s1-s2-reset s1-record-newer
+          s1-none)
     [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ] && SCEN+=(visor-boot visor-oneshot visor-menu-force visor-other)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
@@ -1325,8 +1329,20 @@ EOF
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=14/1/ok b=15/0" \
                 --rec-streak 1 --rec-flags 0x3 --rec-events 3 --rec-has-event boot_corrupt:b:8 --rec-has-event migrated:-:1 \
                 --rec-event fallback:a:1 --s2 last=1 || r=1
-            # 第一级为 _b 扣 tries 时预置的 OneShot 还在：第二轮启动的 _a 已成功，第一级不再预置，第二级也不知道它
-            vis "$d" LoaderEntryOneShot gk3-android.conf || r=1
+            # 第一级为 _b 扣 tries 时预置的 OneShot 在 _b 的第二级返回后撤销；第二轮启动的 _a 已成功，不再预置
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            [ $r = 0 ]; } ;;
+    s1-merging-other)
+        say "s1-merging-other：VAB 合并中、active 槽 _b 的镜像没有 second 段 → 第一级不标不扣（merging），改加载 boot_a 的"
+        say "  第二级（打印 FilePath 的假第二级）→ gk3.s1slot=b gk3.s1sel=merging，虚拟路径是 boot_a"
+        s1fresh "$d" "" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" --misc "$P/misc-merging.bin" \
+            --second-a print --second-b none && {
+            r=0
+            Q=()
+            s1_run "$s" "$d" 1 || r=1
+            t "串口：第一级从 boot_a 的 second 段加载，交来 gk3.s1slot=b gk3.s1sel=merging" \
+                grep -qF "$(fake_line print a gk3-android.conf "$(s1opts "" b merging 0)")" "$d/serial-1.txt" || r=1
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     s1-s2-reset)
         say "s1-s2-reset：_b 15/3、second 段是立即冷复位的假第二级、外层的默认项是 Windows → 第 1–3 次开机第一级各扣 1、"
