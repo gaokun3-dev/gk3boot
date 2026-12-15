@@ -133,6 +133,9 @@
 #                       tries；第二级收到以空格相连的词，观察模式；misc 逐字节不变
 #   s1-badopt           _b 15/6 未成功、条目带不合法的 gk3.observe=2 → 第一级按没给处理、扣 tries、预置 OneShot → 第二级在检查
 #                       选项之前接手这份 OneShot → fail-open → 串口按键选关机 → 关机之前撤销它（README §5.7）
+#   s1-bad-poweroff     active 槽 _b 的镜像没有 second 段 → 第一级标 _b 不可启动（gk3.s1bad=b6）、加载 _a 的第二级 →
+#                       menupick=poweroff：关机之前照样把 boot_corrupt 写进 GK3 记录，boot_streak 不动
+#   s1-bad-fox          同上，条目是第三方 Recovery（gk3.initrd=）→ 用 boot_a 的内核启动 ESP 上的 ramdisk，交接之前写记录
 #   s1-refund-recovery  _b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot → 第二级交给 recovery
 #                       之前把这一次还回去（README §5.5）：BCAB 回到 15/6，misc 逐字节不变，OneShot 照常留给 recovery
 #   s1-refund-poweroff  _b 15/6 未成功，menupick=poweroff → 第一级扣到 5 → 第二级还回这一次、撤销第一级预置的 OneShot 后
@@ -168,7 +171,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fastboot-none menu-fox menu-fox-absent failopen-menu
           failopen-keys failopen-handoff
           s1-boot s1-options s1-tried s1-bcb s1-nos2 s1-abi1 s1-s2-return s1-merging-other s1-s2-reset s1-record-newer
-          s1-none s1-longopts s1-tab s1-badopt s1-refund-recovery s1-refund-poweroff)
+          s1-none s1-longopts s1-tab s1-badopt s1-bad-poweroff s1-bad-fox s1-refund-recovery s1-refund-poweroff)
     [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ] && SCEN+=(visor-boot visor-oneshot visor-menu-force visor-other)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
@@ -1500,6 +1503,52 @@ EOF
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=14/1/ok b=15/5" \
                 --rec-unchanged || r=1
             [ $r = 0 ]; } ;;
+    s1-bad-poweroff)
+        say "s1-bad-poweroff：active 槽 _b 的镜像没有 second 段 → 第一级标 _b 不可启动（gk3.s1bad=b6）、加载 _a 的第二级；"
+        say "  menupick=poweroff → 关机之前照样把 boot_corrupt 写进 GK3 记录，boot_streak 不动"
+        s1fresh "$d" "gk3.menupick=poweroff" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --misc "$P/misc-b-active.bin" --second-b none && {
+            r=0
+            Q=()
+            s1_run "$s" "$d" 1 || r=1
+            t "QEMU 是 gk3boot 关的机（不是超时）" grep -q '^# qemu exit=0' "$d/serial-1.txt" || r=1
+            t "什么都没启动" sh -c "! grep -q 'GK3-INIT hello\|GK3-FAKE-' '$d/serial-1.txt'" || r=1
+            t "ESP 日志：第一级交来 gk3.s1bad=b6 → 菜单选关机 → 写记录 → 关机" python3 - "$d/log-1.txt" \
+                "$(s1opts "gk3.menupick=poweroff" a boot 0 b6)" <<'EOF'
+import sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+def at(p):
+    return next(i for i, x in enumerate(L) if x.startswith(p))
+assert 'load_options: "%s"' % sys.argv[2] in L, "load_options"
+a = L.index("note: s1: the first stage refused boot_b (no-gk3boot, aux 6) and marked it unbootable")
+b = L.index("menu: gk3.menupick=poweroff")
+c = at("gk3rec: written (menu-poweroff), boot_streak=0 ")
+f = at("gk3boot.result=poweroff (menu: power off) ")
+assert a < b < c < f, (a, b, c, f)
+EOF
+            [ $? = 0 ] || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            # 记录原先全零：新建一份 v1 记录，只多这一条事件，不置迁移标记、不计 boot_streak
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=14/1/ok b=15/0" \
+                --rec-streak 0 --rec-flags 0 --rec-events 1 --rec-event boot_corrupt:b:6 || r=1
+            [ $r = 0 ]; } ;;
+    s1-bad-fox)
+        say "s1-bad-fox：第三方 Recovery 条目（gk3.initrd=），active 槽 _b 的镜像没有 second 段 → 第一级标 _b 不可启动、加载 _a"
+        say "  的第二级 → 用 boot_a 的内核启动 ESP 上的 ramdisk；交接之前照样把 boot_corrupt 写进 GK3 记录"
+        s1fresh "$d" "gk3.initrd=EFI/gk3recovery/ramdisk.img" --boot-a "$P/linux-a.img" --boot-b "$P/linux-b.img" \
+            --misc "$P/misc-b-active.bin" --second-b none && \
+            $FX esp-put "$d/disk.img" "$d/manifest.json" EFI/gk3recovery/ramdisk.img --file "$P/initramfs-fox.cpio.gz" \
+                >/dev/null && {
+            Q=(--machine-opts acpi=off)
+            S1=(a boot 0 b6)
+            C=(--kind linux --bootimg "$P/linux-a.img" --slot a --event fox
+               --decision "boot slot=_a active=_b fallback=1"
+               --log-has '^note: s1: the first stage refused boot_b \(no-gk3boot, aux 6\) and marked it unbootable$'
+               --log-has '^gk3rec: written \(fox\), boot_streak=0 '
+               --log-has '^oneshot: LoaderEntryOneShot not written before the third-party recovery: dedicated entry \(gk3\.initrd\)$'
+               --dt-marker "gk3boot-dtb-a-$RUN" --initrd-marker "$IMARK_FOX")
+            M=(--bcab "a=14/1/ok b=15/0" --rec-streak 0 --rec-flags 0 --rec-events 1 --rec-event boot_corrupt:b:6)
+            act_run "$s" "$d" 1; } ;;
     s1-refund-recovery)
         say "s1-refund-recovery：_b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot；第二级交给"
         say "  recovery 之前把这一次还回去（6），misc 逐字节不变"

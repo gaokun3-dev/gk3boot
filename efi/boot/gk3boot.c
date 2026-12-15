@@ -37,7 +37,7 @@
  * gk3.s1slot=a|b gk3.s1sel=boot|bcab_invalid|noslot|merging|forced gk3.s1tried=0|1 [gk3.s1bad=<槽><原因>,…]。
  * 没有 gk3.s1 = 不经第一级（QEMU、开发时直接启动本程序）：自己选槽、扣 tries；键不合规时记异常日志，同样按不经第一级
  * 处理，不 fail-open。经第一级时传给 Android androidboot.gk3boot.s1；gk3.s1bad 的每一项在 GK3 记录里补记事件
- * boot_corrupt（第一级不写记录）。
+ * boot_corrupt（第一级不写记录），不启动 Android 的出口也记（rec_s1bad）。
  *
  * 启动菜单（README §5.5，menu.c）：开机时按着电源键再按音量键（libgk3core 的 gk3_keys_menu 判定；电源键没按着时零等待），
  * 动作模式的正常入口在分派之前弹出：启动 Android、恢复模式、刷机模式、第三方 Recovery、其他系统、关机，只列当时走得通的项。
@@ -844,6 +844,15 @@ static gk3_err rec_write(const char *what)
     return e;
 }
 
+/* 不启动 Android 的出口（第三方 recovery 条目，按键菜单里的恢复模式、第三方 Recovery、其他系统、关机）不写 GK3 记录：
+ * boot_streak、分派计数都不动。第一级拒绝并标为不可启动的槽（gk3.s1bad，rec_prepare 已把它们加进 g_rec）却只有这一次
+ * 能记下 —— BCAB 里的标记是持久的，下一次第一级不再选它，也就不再报。有这几笔时写一次记录，别的不改 */
+static void rec_s1bad(const char *what)
+{
+    if (!opt.observe && s1.via && s1.i.n_bad)
+        rec_write(what);
+}
+
 /* 启动 Android 的那一次（动作模式）：boot_streak +1、ok_streak、回落事件、分派关时的 BCB 记录。bcb_done = 这份 BCB
  * 已被分派处理（清掉了），不再按"看到但没消费"记 */
 static void rec_android(const uint8_t *m, const gk3_bcb_info *bi, const gk3_sel *s, bool bcb_done)
@@ -1106,8 +1115,10 @@ static void other_systems(bool key_menu)
                 gk3_efi_strerror(st));
         return;
     }
-    if (key_menu)
+    if (key_menu) {
         (void)s1_refund("menu: other systems");
+        rec_s1bad("menu-other");
+    }
     gk3_logf("menu: other systems: LoaderConfigTimeoutOneShot=menu-force written (read back OK); "
              "ResetSystem(EfiResetCold) t=%llu ms\n", MS());
     gk3_log_close(&g_log);
@@ -1147,6 +1158,7 @@ static gk3_pick menu_pick(void)
             }
             if (e == GK3_MENU_IDLE) {
                 (void)s1_refund("menu: no input for 300 s");
+                rec_s1bad("menu-poweroff");
                 power_off("menu: no input for 300 s");
             }
         }
@@ -1419,6 +1431,10 @@ static void step_misc(void)
         gk3_logf("fox: boot the third-party recovery %s with boot_%c's kernel, androidboot.slot_suffix=_%c "
                  "(BCB/tries/streak untouched)\n",
                  opt.initrd, 'a' + g_slot, 'a' + g_slot);
+        if (!opt.observe && s1.via && s1.i.n_bad) {
+            rec_prepare(m);                    /* 只为第一级拒绝的槽（rec_s1bad） */
+            rec_s1bad("fox");
+        }
         gk3_free_pages(m, GK3_MISC_READ_SIZE);
         return;
     }
@@ -1463,6 +1479,7 @@ static void step_misc(void)
             g_event = "menu-recovery";
             notable("menu: recovery -> boot_%c's recovery; %s", 'a' + g_slot,
                     untouched[s1_refund("menu: recovery") + 1]);
+            rec_s1bad("menu-recovery");
             gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
             gk3_free_pages(m, GK3_MISC_READ_SIZE);
             return;
@@ -1470,11 +1487,13 @@ static void step_misc(void)
             use_fox();
             notable("menu: third-party recovery -> %s with boot_%c's kernel; %s", FOX_INITRD, 'a' + g_slot,
                     untouched[s1_refund("menu: third-party recovery") + 1]);
+            rec_s1bad("menu-fox");
             gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
             gk3_free_pages(m, GK3_MISC_READ_SIZE);
             return;
         case GK3_PICK_POWEROFF:
             (void)s1_refund("menu: power off");
+            rec_s1bad("menu-poweroff");
             power_off("menu: power off");
         default:
             break;

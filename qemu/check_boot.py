@@ -239,7 +239,9 @@ def main():
     disp = a.mode == "action" and dv != "0"
     want = expected_cmdline(base, slot, a.version, a.event, a.mode, a.streak, disp, a.force_normal_boot, s1, a.executor)
     if lg:
-        has(lg, r"^slot: _%s \(" % slot, "启动 _%s" % slot)
+        # 第三方 Recovery 的专用条目（gk3.initrd=）不打 "slot:" 那一行，槽号在 "fox: boot the third-party recovery" 一行里
+        has(lg, r"^(slot: _%s \(|fox: boot the third-party recovery .* androidboot\.slot_suffix=_%s )" % (slot, slot),
+            "启动 _%s" % slot)
         has(lg, r"^boot_%s: read [\d.]+ ms, sha1\(id\) [\d.]+ ms: OK$" % slot, "boot_%s 整份读进来、SHA1(id) 与头一致" % slot)
         has(lg, r"^serialno: from SMBIOS type 1, %d chars$" % len(FIXTURE_SERIAL), "从SMBIOS Type 1取到整机序列号")
         mm = has(lg, r"^cmdline\(\d+\): (.*)$", "日志里有拼好的 cmdline")
