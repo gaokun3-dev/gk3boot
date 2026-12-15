@@ -1,6 +1,6 @@
 # `gk3boot`：两级启动入口与Fastboot执行端
 
-本仓库实现gaokun3在UEFI固件（无Android ABL）下启动Android的程序：ESP上固定路径的第一级（构建产物`gk3boot-stage1.efi`，装为`EFI/gk3boot/gk3boot.efi`）、版本目录里的第二级`gk3boot.efi`、主机与设备侧的`misc`分区工具`gk3-misc`、用户态Fastboot与恢复出厂执行端`gk3-fastbootd`及其initramfs（`fastboot.img`），以及它们共用的盘上格式库`libgk3core`。
+本仓库实现gaokun3在UEFI固件（无Android ABL）下启动Android的程序：ESP上固定路径的第一级（构建产物`gk3boot-stage1.efi`，装为`EFI/gk3boot/gk3boot.efi`）、随ROM放在boot镜像second段里的第二级`gk3boot.efi`、主机与设备侧的`misc`分区工具`gk3-misc`、用户态Fastboot与恢复出厂执行端`gk3-fastbootd`及其initramfs（`fastboot.img`，构建时嵌进第二级），以及它们共用的盘上格式库`libgk3core`。
 
 本仓库从[gaokun-android](https://github.com/gaokun3-dev/gaokun-android)的`tools/gk3boot/`与`scripts/gk3boot/`拆分而来，保留了提交历史。下文中`device/…`、`docs/…`等路径均指gaokun-android仓库中的文件，`installer/…`指安装器仓库[installer](https://github.com/gaokun3-dev/installer)。
 
@@ -20,14 +20,14 @@
 UEFI固件
   → 外层启动管理器（Visor或systemd-boot，EFI/BOOT/BOOTAA64.EFI）
   → 条目 loader/entries/gk3-android.conf
-  → 第一级 \EFI\gk3boot\gk3boot.efi：选出版本目录、维护试启动次数
-  → 第二级 \EFI\gk3boot\<版本>\gk3boot.efi：A/B选槽、tries递减、BCB分派、启动菜单
-  → Android，或boot_x里的recovery、执行端（boot_x的内核 + fastboot.img）、第三方Recovery
+  → 第一级 \EFI\gk3boot\gk3boot.efi：A/B选槽、为未确认的槽扣tries、从这一槽boot_x的second段加载第二级
+  → 第二级 gk3boot.efi（boot_x的second段）：BCB分派、启动菜单、交接
+  → Android，或boot_x里的recovery、执行端（boot_x的内核 + 嵌在第二级里的fastboot.img）、第三方Recovery
 ```
 
 - 外层只负责列出并启动系统。Android与外层之间只经过两样标准接口：安装器写入一次的BLS条目（§2.2），以及Boot Loader Interface（BLI）的EFI变量（`LoaderEntrySelected`、`LoaderEntryOneShot`、`LoaderConfigTimeoutOneShot`、`LoaderFeatures`等）。
-- 第一级的路径与接口固定，很少更新；第二级按版本目录部署，OTA与安装器写入新版本后先试启动，失败时第一级回到当前版本（§4.5）。
-- 第二级用Linux EFI Stub直接从`boot_a`/`boot_b`分区加载内核（§5.4）。ESP上不再保存内核副本，启动Android只用到ESP上的第一级与第二级。
+- 第一级的路径与接口固定，很少更新：由安装器写入，ESP上的第一级缺失或第一级ABI较旧时由OTA的postinstall写入（§2.1）。第二级随ROM构建，放在boot镜像（头版本2）的second段里，`boot_a`、`boot_b`各一份，跟内核一起走A/B更新与回退（§4.5）。
+- 第二级用Linux EFI Stub直接从`boot_a`/`boot_b`分区加载内核（§5.4）。ESP上不保存内核副本，也没有第二级：启动Android只用到ESP上的第一级。
 
 ### 1.2 目录结构
 
@@ -35,22 +35,23 @@ UEFI固件
 .
 ├── core/                  # libgk3core：纯C11、零堆分配、宿主/UEFI/Android共用的盘上格式与决策库
 │   ├── include/gk3core.h  # 单一公共头文件（小端读写、CRC32/SHA-1、GPT/BCB/BCAB/VAB/GK3记录、Boot Image、cmdline、选槽、
-│   │                      #   分派、第二级版本块与第一级的决定、开机菜单的按键判定）
-│   ├── src/               # 实现文件（s2.c：版本块、登记文件、第一级的决定；keys.c：按键判定）
+│   │                      #   分派、两级加载（第二级的标记、第一级的选槽与LoadOptions）、开机菜单的按键判定）
+│   ├── src/               # 实现文件（s1.c：两级加载与last_slot；keys.c：按键判定）
 │   └── Android.bp         # ROM构建时本仓库检出至bootable/gk3boot，供boot_control HAL与gaokun3-bootimg-extract静态链接
 ├── misc/
-│   └── gk3-misc.c         # 命令行工具：dump / select / gpt / bootimg / init（--slot、--s2ver）
+│   └── gk3-misc.c         # 命令行工具：dump / select / gpt / bootimg / init（--slot）
 ├── efi/
 │   ├── lib/               # gk3efi（控制台、日志、文件、变量）、gk3disk（找盘、GPT、misc读写）、gk3bli（BLI变量与文件设备路径）、
-│   │                      #   gk3keys（PMIC按键电平），第一级与第二级共用
-│   ├── stage1/            # 第一级（gk3boot-stage1.efi）
-│   ├── boot/              # 第二级（gk3boot.efi）：选槽与分派、Linux EFI Stub交接（handoff.{c,h}）、启动菜单（menu.{c,h}、mkfont.py）
+│   │                      #   gk3keys（PMIC按键电平）、gk3ecwdt（停止EC开机看门狗）；第一级只用gk3efi、gk3disk与gk3bli
+│   ├── stage1/            # 第一级（gk3boot-stage1.efi）：选槽、扣tries、从boot_x的second段加载第二级
+│   ├── boot/              # 第二级（gk3boot.efi）：选槽与分派、Linux EFI Stub交接（handoff.{c,h}）、启动菜单（menu.{c,h}、mkfont.py）、
+│   │                      #   嵌入执行端（fbimg_blob.S）
 │   └── probe/             # gk3probe.efi：硬件探针（BlockIo、GPT、misc、boot_x、Watchdog与ResetSystem、按键与触摸）；除自己的
 │                          #   日志外不写盘，但按选项会启动触摸、把gpio174拉低（gk3probe.touchstart）或给设备绑驱动
 ├── fastbootd/             # gk3-fastbootd：Fastboot协议守护进程与--wipe-data / --clear-bcb / --loader-menu / --clear-oneshot子命令
 ├── initramfs/             # fastboot.img的构建脚本、PID 1（/init）与辅助工具gk3-fbi
 ├── test/                  # 单元测试（libgk3core）、AOSP对照测试、gk3-misc测试、fastbootd测试与实机向量
-├── qemu/                  # AAVMF + systemd-boot（或Visor）+ NVMe整盘的QEMU端到端测试（测试盘生成、判定脚本）
+├── qemu/                  # AAVMF + systemd-boot（或Visor）+ NVMe整盘的QEMU端到端测试（测试盘生成、判定脚本、假第二级）
 └── scripts/               # 构建镜像、容器与QEMU测试脚本、版本串（version.sh）、上游参考克隆（clone-refs.sh）
 ```
 
@@ -59,7 +60,7 @@ UEFI固件
 - 纯C11（`-std=c11`），只依赖`<stdint.h>`、`<stddef.h>`、`<stdbool.h>`，可在宿主（glibc/musl/macOS）、UEFI（`-ffreestanding -fno-builtin -mgeneral-regs-only`，EFI侧另有`-mstrict-align`）与Android vendor（`cc_library_static`）之间直接共用。
 - 不分配动态内存（不调用`malloc`/`free`），缓冲区由调用方在栈或静态区提供。
 - 盘上格式不直接映射C结构体，一律按显式的小端字节序读写（`core/include/gk3core.h`），并在`gk3rec.c`中用`_Static_assert`断言字段偏移与边界。
-- 对外的纯函数只接收与输出字节缓冲区，不发起I/O；需要I/O的地方（例如第一级判断版本目录是否存在、开机菜单读按键）由调用方以回调提供。
+- 对外的纯函数只接收与输出字节缓冲区，不发起I/O；需要I/O的地方（例如开机菜单读按键、向EC发送命令）由调用方以回调提供。
 
 ## 2. ESP布局
 
@@ -67,17 +68,14 @@ UEFI固件
 
 | 路径 | 内容 | 写入者 |
 |---|---|---|
-| `loader/entries/gk3-android.conf` | 唯一的Android条目（§2.2） | 安装器；从旧布局迁移时由OTA postinstall写入一次 |
-| `EFI/gk3boot/gk3boot.efi` | 第一级 | 安装器；迁移时由postinstall在它不存在时写入一次 |
-| `EFI/gk3boot/current` | 指针文件（§3.6） | 安装器；HAL在它与记录里的当前版本不同时改写；迁移时由postinstall写入 |
-| `EFI/gk3boot/trial` | 登记文件（§3.6），临时 | postinstall；HAL在试启动有结论后删除 |
-| `EFI/gk3boot/<版本>/gk3boot.efi`、`fastboot.img` | 第二级、执行端 | 安装器（安装器锁定的版本）、postinstall（ROM自带的版本）；HAL回收不再需要的版本目录 |
+| `loader/entries/gk3-android.conf` | 唯一的Android条目（§2.2） | 安装器；从旧布局迁移时由OTA postinstall写入 |
+| `EFI/gk3boot/gk3boot.efi` | 第一级（§4） | 安装器；ESP上的第一级缺失或第一级ABI较旧（没有标记`gk3boot-stage1 <版本> s1abi=2`，§3.6）时由OTA postinstall写入（先写`.new`、核对后再改名） |
 | `EFI/gk3boot/log/boot-N.txt` | 第二级的ESP日志（§5.9） | 第二级 |
 | `EFI/gk3recovery/ramdisk.img` | 第三方Recovery的ramdisk（§5.8） | 用户或第三方工具 |
 
 - 外层本身（`EFI/BOOT/BOOTAA64.EFI`、Visor的`EFI/visor/`、systemd-boot的`loader/loader.conf`）由安装器管理。`EFI/Microsoft/**`、用户自己的条目、`EFI/Linux/*.efi`与其他发行版的目录不属于我们，任何组件都不改动。
-- `EFI/gk3boot/`下的保留名：`gk3boot.efi`、`current`、`trial`、`log`、`probe`（gk3probe的目录），以及以`.new`结尾的名字（写文件时的临时名），均不分大小写。版本串不得等于其中任何一个（`gk3_s2_ver_ok`）；HAL回收版本目录时只删除名字通过`gk3_s2_ver_ok`、不在保留名里的子目录。
-- 第三方Recovery不放在`EFI/gk3boot/`下：旧版HAL与旧版安装器会删除`EFI/gk3boot/`里没有条目引用的子目录。
+- 第二级与执行端不在ESP上，而在boot镜像的second段里（§3.6）。`EFI/gk3boot/`下只有第一级`gk3boot.efi`、第二级的日志目录`log/`与gk3probe的目录`probe/`。
+- HAL的迁移清理与安装器把`EFI/gk3boot/`下名字合版本串规则（`gk3_s2_ver_ok`，§3.6）、不是`gk3boot.efi`、`log`、`probe`（不分大小写）、不以`.new`结尾、又没有条目引用的子目录当作旧布局的版本目录删除（§2.3）。第三方Recovery因此不放在`EFI/gk3boot/`下。
 
 ### 2.2 启动条目
 
@@ -89,16 +87,18 @@ sort-key   0gk3
 efi        /EFI/gk3boot/gk3boot.efi
 ```
 
-- 不写`options`：第二级需要的一切由第一级与第二级自己决定。条目里给出的`options`由第一级原样转交第二级（§4.3），只用于调试与测试。
-- 条目ID：systemd-boot下为`gk3-android.conf`，Visor下为`gk3-android`。第二级、执行端与HAL都不构造ID、也不拿它和写死的名字比较，需要时一律取外层写入的`LoaderEntrySelected`（例外：从0.3.0布局迁移后的第一次开机，HAL的迁移清理删掉了`LoaderEntrySelected`所指的旧条目时，在`LoaderEntries`里找`gk3-android.conf`或`gk3-android`，之后回到Android改用它，见设备树`boot_control/Bli.cpp`的`BliSelfRemovedIf`）；撤销预置的`LoaderEntryOneShot`之前只拿它与`LoaderEntrySelected`（第二级另与这次写下的值）比较（§5.7）。
+- 不写`options`：第二级需要的一切由第一级与第二级自己决定。条目里给出的`options`由第一级去掉它自己的键后转交第二级（§4.3），只用于调试与测试。
+- 条目ID：systemd-boot下为`gk3-android.conf`，Visor下为`gk3-android`。第一级、第二级、执行端与HAL都不构造ID、也不拿它和写死的名字比较，需要时一律取外层写入的`LoaderEntrySelected`（例外：从旧布局迁移后的第一次开机，HAL的迁移清理删掉了`LoaderEntrySelected`所指的旧条目时，在`LoaderEntries`里找`gk3-android.conf`或`gk3-android`，之后回到Android改用它，见设备树`boot_control/Bli.cpp`的`BliSelfRemovedIf`）；撤销预置的`LoaderEntryOneShot`之前只拿它与`LoaderEntrySelected`（第二级另与这次写下的值）比较（§5.7），第一级只撤销它在同一次运行里刚写下的值（§4.2第7步）。
 - systemd-boot下，没有`LoaderEntryDefault`、`loader.conf`也没有能匹配的`default`行时，默认项是排在最前的条目；`0gk3`排在字母开头的`sort-key`之前，所以默认仍是Android。
 
-### 2.3 从0.3.0布局迁移
+### 2.3 从旧布局迁移
 
-0.3.0及以前的ESP上有两槽的入口条目`gk3boot-android-{a,b}.conf`（指向`EFI/gk3boot/<版本>/gk3boot.efi`）、直连条目`<machine-id>-android-{a,b}.conf`与内核副本`/<machine-id>/android/slot_{a,b}/`、`gk3prev-android-*.conf`、`gk3boot-tools.conf`，以及`loader.conf`里的`default *-android-<x>.conf`。
+旧布局指ROM 1.0.0的ESP：直连条目`<machine-id>-android-{a,b}.conf`与内核副本`/<machine-id>/android/slot_{a,b}/`、`loader.conf`里的`default *-android-<x>.conf`，以及旧版安装器写的救援条目。ROM 1.0.0的HAL部署gk3boot时另有两槽的入口条目`gk3boot-android-{a,b}.conf`（也可能带启动计数`+N`，或是暂存的`.conf.staged`），指向版本目录`EFI/gk3boot/<版本>/`里的`gk3boot.efi`（同一目录另有`fastboot.img`），以及上一版的条目`gk3prev-android-{a,b}.conf`与执行端条目`gk3boot-tools.conf`。
 
-- OTA的postinstall写入第一级、`gk3-android.conf`、指向旧版本的指针文件与登记文件，并把两槽的旧入口条目改写成指向第一级（保留原有的`options`）。旧第二级因此仍可作为当前版本启动。
-- 新第二级经第一级启动、HAL提交之后，HAL删除`loader.conf`里我们写的`default`行与旧布局的条目、内核副本与旧版本目录。
+- OTA的postinstall（设备树`bin/gaokun3-ota-postinstall.sh`）在旧布局上先同步目标槽的内核副本，以及直连条目与救援条目的`options`；再写入第一级与`gk3-android.conf`；最后把两槽的旧入口条目改写成指向第一级：保留`title`、`sort-key`与`options`，去掉启动计数与`version`行，某槽没有旧入口条目时新建一份。暂存条目删除，上一版条目与执行端条目不动。此后开机经第一级从新槽boot镜像的second段加载第二级。
+- 旧槽仍是ROM 1.0.0的boot镜像，其中没有第二级：第一级不启动它，选到它时（例如新槽的`tries`用完）把它标为不可启动（§4.2）。
+- 新系统经第一级启动、开机完成，且`gk3-android.conf`能经第一级启动Android时，`boot_control` HAL做迁移清理（设备树`boot_control/Gk3Boot.cpp`的`MigrationCleanup`），依次删除：`loader.conf`里我们写的`default`行；旧的入口、暂存、上一版与执行端条目；直连条目（`linux`行被用户改过的保留）；救援与recovery条目；内核副本`/<machine-id>/android/`与救援系统`/<machine-id>/rescue/`；旧布局的版本目录`EFI/gk3boot/<版本>/`（判据见§2.1）。仍被留下的条目引用的目录保留。每一步都可重入，中途失败时下次开机按ESP的现状继续；清理完成后，指向旧条目的`LoaderEntryDefault`一并删除。
+- 安装器按同样的规则清理旧布局。
 - 清理完成之前，执行端在`flash:boot_x`之后仍同步该槽直连条目的内核副本（§6.5）。
 
 ## 3. 盘上格式
@@ -107,12 +107,12 @@ efi        /EFI/gk3boot/gk3boot.efi
 
 | 字节范围 | 大小 | 结构 | 读写方 |
 |---|---|---|---|
-| `0..2047` | 2 KiB | `bootloader_message`（BCB） | Android `init`/`recovery`、第二级（动作模式分派）、`gk3-fastbootd` |
-| `2048..4095` | 2 KiB | `bootloader_control`（BCAB，前32字节有效） | Android `boot_control` HAL、第二级（动作模式扣减`tries_remaining`、标记不可启动）、`gk3-fastbootd`（`set_active`） |
+| `0..2047` | 2 KiB | `bootloader_message`（BCB） | Android `init`/`recovery`、第一级（只读，决定是否扣`tries`）、第二级（动作模式分派）、`gk3-fastbootd` |
+| `2048..4095` | 2 KiB | `bootloader_control`（BCAB，前32字节有效） | Android `boot_control` HAL、第一级（扣减`tries_remaining`、标记不可启动）、第二级（动作模式扣减`tries_remaining`、标记不可启动）、`gk3-fastbootd`（`set_active`） |
 | `4096..8191` | 4 KiB | 保留 | 不触碰 |
-| `8192..10239` | 2 KiB | `gk3_record` v1（GK3私有记录，§3.3） | 第一级（只写版本块）、第二级、`boot_control` HAL、`gk3-fastbootd`、`gk3-misc` |
+| `8192..10239` | 2 KiB | `gk3_record` v1（GK3私有记录，§3.3） | 第一级（只读`last_slot`）、第二级、`boot_control` HAL、`gk3-fastbootd`、`gk3-misc` |
 | `10240..32767` | 22 KiB | 保留 | 不触碰 |
-| `32768..65535` | 32 KiB | `MiscVirtualAbMessage`（`@32768`，64字节）等系统区 | Android `libsnapshot`、第二级（只读）、`gk3-fastbootd`（只读，`snapshot-update cancel`收尾时置`NONE`） |
+| `32768..65535` | 32 KiB | `MiscVirtualAbMessage`（`@32768`，64字节）等系统区 | Android `libsnapshot`、第一级与第二级（只读）、`gk3-fastbootd`（只读，`snapshot-update cancel`收尾时置`NONE`） |
 
 ### 3.2 `bootloader_control`（BCAB，`@2048`，32字节）
 
@@ -161,34 +161,27 @@ efi        /EFI/gk3boot/gk3boot.efi
 | `1536..2043` | 508 | 保留 | 置零 |
 | `2044..2047` | 4 | `crc32_le` | 前2044字节的CRC32 |
 
-- 停用的字段（flags bit2、`21`、`22`、`360`、`361`，事件码10–13）位置保留、不挪作他用。第二级写记录之前用`gk3_rec_clear_retired`把它们清零，降级期间旧HAL写入的请求因此作废。
-- 记录版本仍是1。扩展只在版本块里进行，由版本块自己的`s2_layout`区分；旧第二级与旧HAL整份读改写记录，版本块原样保留。
-- `gk3_rec_validate`遇到版本号不同的记录判为无效（`GK3_EVERSION`）。第二级照旧重建无效记录；第一级遇到`GK3_EVERSION`时不重建、不写入、不读其中的版本块，以后升级记录版本时，很少更新的第一级也不会把新版记录改回v1。
+- 停用的字段（flags bit2、`21`、`22`、`360`、`361`、版本块的`389..527`）位置保留、不挪作他用；停用的事件码（10–13、15、16）不再产生，也不复用。第二级写记录之前用`gk3_rec_clear_retired`把停用的字段清零，降级期间旧HAL写入的请求因此作废。
+- 记录版本为1，只能向后兼容地扩展：新字段只放在保留区，写者整份原样带过本版不认识的字节。第二级随ROM放在`boot_x`里，刷回旧版boot镜像时，旧版第二级会读写新版留下的记录。
+- `gk3_rec_validate`遇到版本号不同的记录判为无效（`GK3_EVERSION`）。这样的记录（以后的格式）不重建、不写：第二级在内存里改用一份空记录（视为已迁移），整次开机都不写回；第一级不读其中的`last_slot`。版本号相同而无效的记录由第二级在动作模式下重建。
 
 ### 3.4 第二级版本块（`@8192+384`）
 
 | 偏移 | 大小 | 字段 | 编码与含义 | 写入者 |
 |---|---|---|---|---|
-| 384 | 4 | `s2_magic` | 小端`0x56334B47`（字节`47 4B 33 56`，`"GK3V"`）；不等于它时整块视为空 | 第一级、第二级、HAL、安装器 |
-| 388 | 1 | `s2_layout` | `1`。读者只要求≥1；以后扩展只在本块末尾之后加字段，写者在块已存在时保留原值 | 同上 |
-| 389 | 1 | `trial_state` | `0`无试启动，`1`试启动中，`2`已失败（失败的`trial_ver`一直留在记录里，直到第一级采纳下一份登记，其间目录扫描不选它）；其他值按0处理 | 第一级、第二级（试启动版本fail-open时标失败，aux 4；发现选中槽的`boot_x`内容损坏时标失败，aux 7）、HAL |
-| 390 | 1 | `trial_left` | 剩余试启动次数，0–7 | 第一级（每次加载试启动版本之前减1）、HAL |
-| 391 | 1 | `trial_slot` | 登记时的目标槽：0=`_a`，1=`_b`，`0xFF`=不限 | 第一级、HAL |
-| 392 | 8 | `req_id` | 小端u64，最近一次被第一级采纳的登记文件的`id`；0=没有 | 第一级 |
-| 400 | 64 | `trial_ver` | 试启动版本串，ASCII，NUL结尾并以NUL补齐；空串=无 | 第一级、HAL |
-| 464 | 64 | `cur_ver` | 当前版本串，编码同上 | HAL（提交、接管）、安装器（初始化） |
-| 528 | 1 | `last_slot` | 第二级最近一次启动Android所用的槽：0=未知，1=`_a`，2=`_b` | 第二级 |
+| 384 | 4 | `s2_magic` | 小端`0x56334B47`（字节`47 4B 33 56`，`"GK3V"`）；不等于它时整块视为空，`last_slot`按0 | 第二级 |
+| 388 | 1 | `s2_layout` | `1`。读者只要求≥1；以后扩展只在本块末尾之后加字段，写者在块已存在时保留原值 | 第二级 |
+| 389 | 139 | 停用 | 置零（`gk3_rec_clear_retired`），位置保留、不挪作他用 | 第二级（清零） |
+| 528 | 1 | `last_slot` | 第二级最近一次启动Android所用的槽：0=未知，1=`_a`，2=`_b`，其他值按0。BCAB无效时第一级与第二级以它为提示槽 | 第二级 |
 
-版本串规则（`gk3_s2_ver_ok`）：1–63个字符，只含`[A-Za-z0-9._+-]`，不等于`.`、`..`与§2.1的保留名。字段里的串不合规时按空串处理。版本比较（`gk3_s2_ver_cmp`，目录扫描排序用）按数字段的数值、其余部分的字节比较。
-
-`libgk3core`的接口：`gk3_rec_s2_get`/`gk3_rec_s2_put`（读写版本块，块为空时写入magic与layout，只写本版认识的字段、不封签）、`gk3_s2req_parse`（登记文件）、`gk3_s1_decide`（第一级的决定，纯函数）、`gk3_s1_trial_failed`（标失败并记事件）、`gk3_s1_scan_skip`（目录扫描的排除规则）、`gk3_s1_loadopts`（交给第二级的LoadOptions）。安装器用`gk3_misc_build_install(head, rec, slot, s2ver)`（与`gk3-misc init --slot a --s2ver <版本>`相同）一步初始化空BCB、槽`_a`（`15/6/未成功`）与带`migrated`标记、`cur_ver`的记录。
+`libgk3core`的接口：`gk3_rec_last_slot`/`gk3_rec_set_last_slot`（块为空时写入magic与layout，不封签）。安装器用`gk3_misc_build_install(head, rec, slot)`（与`gk3-misc init --slot <a|b>`相同）一步初始化空BCB、目标槽（`15/6/未成功`，另一槽`0/0`）与带`migrated`标记的记录，不写版本块。
 
 ### 3.5 事件码
 
 | 码 | 名字 | slot | aux |
 |---|---|---|---|
 | 1 | `fallback` | 回落到的槽 | 原来的active槽 |
-| 2 | `boot_corrupt` | 损坏的槽 | 第二级发现的内容错误：1头部，2 SHA-1(id)，3内核不是PE，4没有ramdisk，5 FDT无效 |
+| 2 | `boot_corrupt` | 损坏或被拒绝的槽 | 第二级发现的内容错误：1头部，2 SHA-1(id)，3内核不是PE，4没有ramdisk，5 FDT无效；第一级拒绝这一槽的原因（§4.2，第二级按`gk3.s1bad`补记）：6 second段里没有可用的第二级（含`boot_x`读不出、镜像头无效），7加载失败，8第二级返回 |
 | 3 | `bcb_dropped` | `0xFF` | `gk3_bcb_kind` |
 | 4 | `wipe_failed` | `0xFF` | 分派次数 |
 | 5 | `refused_merging` | 槽 | VAB状态 |
@@ -198,109 +191,99 @@ efi        /EFI/gk3boot/gk3boot.efi
 | 9 | `bcb_ignored` | `0xFF` | `gk3_bcb_kind` |
 | 10–13 | `default_reset`、`intent_dropped`、`to_windows`、`default_set` | | 停用：不再产生，名字保留，便于查看旧事件 |
 | 14 | `recovery_loop` | 槽 | `gk3_bcb_kind` |
-| 15 | `s2_trial_failed` | `trial_slot` | 原因：1次数用完，2加载失败，3第二级返回，4第二级fail-open，5版本目录缺失，6 HAL判定这次没有按登记启动（作废），7试启动版本发现选中槽的`boot_x`内容损坏 |
-| 16 | `s2_fallback` | `0xFF` | 位掩码，来自`gk3.s1why`：bit0 `no_cur`，bit1 `cur_load`，bit2 `cur_returned`，bit3 `pointer`，bit4 `scan` |
+| 15–16 | `s2_trial_failed`、`s2_fallback` | | 停用：不再产生，名字保留，便于查看旧事件 |
 
-`s2_trial_failed`由写`trial_state=2`的一方追加；`s2_fallback`由第二级在动作模式下、`gk3.s1why`含上述任一项时追加（第一级只为试启动写记录）。
+第一级不写GK3记录：它拒绝并标为不可启动的槽经`gk3.s1bad`交给第二级（§4.3），由第二级在这次开机写记录时补记`boot_corrupt`。
 
-### 3.6 登记文件与指针文件
+### 3.6 boot镜像的second段与两级的标记
 
-登记文件`EFI/gk3boot/trial`：ASCII、LF、不超过256字节，postinstall先写`trial.new`再改名。
+第二级`gk3boot.efi`放在boot镜像（头版本2）的second段里，`boot_a`、`boot_b`各一份。second段在ramdisk段之后（按页对齐），头部的SHA-1(id)按mkbootimg的规则把它算在内（§5.4第1步）。ROM构建时由构建系统以`mkbootimg --second`放入（§7）。
 
-```
-GK3TRIAL 1
-version=<版本串>
-slot=<a|b>
-tries=<1-7>
-id=<16位小写十六进制，不为全0>
-```
-
-第一行必须逐字节等于`GK3TRIAL 1`；其后的键顺序不限，不认识的键忽略；四个键缺一或值不合规则整份无效。`id`只用来区分"这一份登记有没有被采纳过"。
-
-指针文件`EFI/gk3boot/current`：一行版本串加LF（不超过64字节），先写`current.new`再改名。它是记录缺少当前版本时的已知可用版本：从旧布局迁移时写成旧入口条目所指的版本，试启动失败或写`misc`失败时第一级先回到这个版本，而不是目录扫描。
+- **第二级的标记**：二进制里有ASCII串`gk3boot-second s1abi=2 <版本>`（`GK3_S2_MARKER`后接版本串与NUL）。第一级用`gk3_s2img_check`判断second段是不是第二级：`MZ`头、`e_lfanew`处的`PE\0\0`、machine `0xAA64`、可选头magic `0x20B`（PE32+）、subsystem 10（EFI application），且含这个标记，其后是合规的版本串、以NUL结尾。都满足才加载；second段为空或超过`GK3_S2IMG_MAX`（16 MiB）时同样视为没有第二级。标记写明第二级认得的第一级ABI：第一级只加载`s1abi=2`的第二级。
+- **第一级的标记**：`gk3boot-stage1 <版本> s1abi=2`。OTA postinstall据此判断ESP上的第一级要不要换，安装器与ROM构建据此确认文件是这一版的第一级。
+- **执行端**：`fastboot.img`在构建时嵌进第二级的PE（§8.4），second段里只有第二级这一个文件；执行端与第二级同一版本，一起走A/B。
+- **版本串**（`gk3_s2_ver_ok`）：1–63个字符，只含`[A-Za-z0-9._+-]`，不等于`.`与`..`。
 
 ## 4. 第一级（`gk3boot-stage1.efi`）
 
 ### 4.1 职责与禁止事项
 
-第一级只做三件事：选出一个第二级版本目录、维护试启动次数、用`LoadImage`/`StartImage`把控制交给第二级。
+第一级只做四件事：读`misc`并按GBL的规则选槽、为未确认的槽扣一次`tries`、读这一槽`boot_x`的second段并确认是第二级、用`LoadImage`/`StartImage`从内存把控制交给第二级（§4.2）。
 
 - 不显示菜单、不画图、不读按键；ConOut只在终止路径（§4.4）输出ASCII文字。
-- 不写ESP。写入只限两处：GK3记录的版本块（采纳登记、扣减次数、标失败），以及终止路径里的`LoaderConfigTimeoutOneShot`；不碰BCB、BCAB与其他变量。
-- 任何情况下都不返回外层：第二级加载失败或返回时换下一个候选，全部失败时走终止路径。
-- 正常开机的I/O：GPT与2 KiB记录各读一次、登记文件`Open`一次（不存在）、加载第二级。PE不超过64 KiB（`efi/Makefile`的`check`断言），二进制里有ASCII标记`gk3boot-stage1 <版本>`，postinstall据此校验。
+- 不写ESP、GK3记录与BCB。写入只限三处：BCAB（扣`tries`、标记不可启动）、`LoaderEntryOneShot`（§4.2第5、7步），以及终止路径里的`LoaderConfigTimeoutOneShot`。
+- 任何情况下都不返回外层：第二级加载失败或返回时把这一槽标为不可启动、重新选槽，没有可用的第二级时走终止路径。
+- 正常开机（选中的槽已标成功）的I/O：GPT、`misc`前64 KiB、`boot_x`的头与second段各读一次，不写。PE不超过64 KiB（`efi/Makefile`的`check`断言），二进制里有ASCII标记`gk3boot-stage1 <版本> s1abi=2`（§3.6）。
 
-### 4.2 选择版本目录
+### 4.2 选槽与加载第二级
 
-规则在`core/src/s2.c`（`gk3_s1_decide`，主机单测）：
+流程在`efi/stage1/stage1.c`，规则用`libgk3core`的纯函数（`gk3_s1_select`、`gk3_s2img_check`、`gk3_s1_loadopts`，主机单测）：
 
-1. 找盘、读GPT、定位`misc`、读记录。记录所在的2 KiB读取失败时整次不写`misc`；记录版本号不同（`GK3_EVERSION`）时同样不写、不读版本块。
-2. ESP上有有效的登记文件、而记录还没有采纳过它（`req_id`不同，或记录无效）时采纳它：记录无效就先重建；登记版本等于`cur_ver`时只记`id`、清空试启动字段；否则`trial_state=1`、`trial_ver`/`trial_slot`/`trial_left`取自登记（覆盖原有的失败记录）。
-3. 试启动中：版本目录缺失（`gk3boot.efi`不存在或为空）或次数用完时标失败；否则次数减1，试启动版本成为首选候选。
-4. `cur_ver`非空时追加为候选。
-5. 要写记录时先封签、写回并读回比对；写不进去就从候选里去掉试启动版本（没扣到次数就不能试）。
-6. 依次加载候选；都失败后再依次取指针文件里的版本、目录扫描（`EFI/gk3boot/`下名字合规、有`gk3boot.efi`的子目录，按`gk3_s2_ver_cmp`降序）。扫描跳过记录里进行中与失败的`trial_ver`，以及没有被采纳的登记里的版本，所以没扣次数的试启动版本与失败的版本都不会经扫描加载。第5步写不进去时按读到的那份记录判断：内存里的那份没有写进`misc`，采纳登记时它的`trial_ver`已被登记的版本覆盖。
+1. 从自己所在的盘读GPT，确认自己在这块盘的ESP上，定位`misc`（找盘的规则与第二级共用，`efi/lib/gk3disk.c`），读`misc`前64 KiB：BCB、BCAB、GK3记录与VAB。任何一步失败都走终止路径。
+2. 提示槽：`gk3.hint`给出时用它；否则取有效记录里的`last_slot`；都没有就是`_a`。规则与第二级相同（§5.2第1条）。
+3. 是否扣`tries`：只在BCB为空、条目没有`gk3.action`/`gk3.initrd`/`gk3.slot`、不是观察模式（`gk3.observe=1`）时扣。进recovery、执行端的那一次不扣；这几种之后又改为启动Android的，由第二级扣（§5.2第3条）。
+4. 选槽（`gk3_s1_select`，即不改BCAB的`gk3_select_slot`），读选中槽`boot_x`的头与second段，用`gk3_s2img_check`确认是第二级（§3.6）。按选槽结果的种类：
+   - `boot`（选出了可启动的槽）：这一槽没有可用的第二级（second段为空或不是第二级，也包括`boot_x`分区缺失、读取出错、镜像头无效）时，在BCAB里把它标为不可启动（`SetSlotAsUnbootable`，原因6），重新选槽。
+   - `bcab_invalid`：不写BCAB。加载提示槽的第二级，不行时加载另一槽的，并改为启动另一槽。
+   - `noslot`、`merging`：不扣、不标，只为进执行端加载第二级：先加载选出的槽（active槽）的，不行时加载另一槽的。
+   - `forced`（条目带`gk3.slot`，测试用）：只加载这一槽的第二级，不扣、不标。
 
-加载之前把看门狗设为120秒（代码`0x10003`），第二级早期卡死时由固件复位。试启动版本加载失败或返回时，同一次开机内标失败、改加载下一个候选。
+   两槽都没有可用的第二级（`forced`时是这一槽没有）时走终止路径。
+5. 种类为`boot`、按第3步要扣、且这一槽未标成功时扣一次（`gk3_bcab_mark_attempt`）。BCAB改过（扣过`tries`或标过不可启动）就写回`misc`并读回核对；写不进去时这一次不算扣过（`gk3.s1tried=0`），交给第二级（第二级会再试着写，写不进去时fail-open）。扣过时再把`LoaderEntryOneShot`预置为`LoaderEntrySelected`（条件与第二级相同，§5.7）：新槽的第二级开机即卡死、被看门狗复位时，外层仍回到这个条目继续扣（§4.5）。
+6. 从内存`LoadImage`：SourceBuffer为second段，设备路径为ESP上的虚拟路径`\EFI\gk3boot\boot_<x>`（`<x>`是读取second段的那一槽，ESP上并没有这个文件），第二级的`DeviceHandle`因此是ESP，它据此找盘、写ESP日志。然后写LoadOptions（§4.3），把看门狗设为120秒（代码`0x10003`，第二级早期卡死时由固件复位），`StartImage`。
+7. 加载失败或第二级返回：先删除第5步预置的`LoaderEntryOneShot`（之后选出的槽不扣`tries`时，第二级不知道有它）；种类为`boot`时把这一槽标为不可启动（原因7加载失败，8返回），回到第4步；其他种类走终止路径。
 
-### 4.3 交给第二级的LoadOptions（第一级ABI 1）
+一次开机最多试8轮。第一级拒绝并标为不可启动的槽与原因经`gk3.s1bad`交给第二级，由第二级记进GK3记录（事件`boot_corrupt`，§3.5）。
 
-第一级把外层传来的LoadOptions去掉以`gk3.s1=`、`gk3.s1abi=`、`gk3.ver=`、`gk3.trial=`、`gk3.s1why=`开头的词，其余原样转交，再追加：
+### 4.3 交给第二级的LoadOptions（第一级ABI 2）
 
-| 键 | 值 | 第二级的用法 |
+第一级把外层传来的LoadOptions去掉以`gk3.s1`开头的词（第一级自己的键）以及以`gk3.ver=`、`gk3.trial=`开头的词（第一级ABI 1的键），其余的词按原顺序、以一个空格相连转交，再追加（`gk3_s1_loadopts`）：
+
+| 键 | 值 | 含义与第二级的用法 |
 |---|---|---|
 | `gk3.s1` | 第一级的版本串 | 存在即"经第一级启动"；传给Android `androidboot.gk3boot.s1` |
-| `gk3.s1abi` | `1` | 以后扩展接口时据此判断 |
-| `gk3.ver` | 加载的版本目录名 | 与编译进来的版本不同时记一条日志、照常运行；传给Android `androidboot.gk3boot.dir` |
-| `gk3.trial` | `0` / `1` | `1`=这次是试启动版本（§4.5） |
-| `gk3.s1why` | 只在这次不是按记录直接加载时出现。逗号分隔，按固定顺序（`gk3_s1why_format`的位序，与发生先后无关）：`trial_missing`、`trial_exhausted`、`trial_nowrite`、`trial_load`、`trial_returned`、`no_cur`、`cur_load`、`cur_returned`、`pointer`、`scan` | 记`s2_fallback`事件（§3.5）；原样传给Android `androidboot.gk3boot.s1why`。不认识的项跳过、其余照用（以后的第一级可以新增原因）；空串、有空项或有`[a-z0-9_]`之外的字节时整个忽略（原文要原样进cmdline） |
+| `gk3.s1abi` | `2` | 第一级ABI |
+| `gk3.s1slot` | `a` / `b` | 第一级的选槽结果：要启动的槽。种类为`boot`、`bcab_invalid`、`forced`时，第二级就来自这一槽的second段；为`noslot`、`merging`时可能来自另一槽 |
+| `gk3.s1sel` | `boot` / `bcab_invalid` / `noslot` / `merging` / `forced` | 选槽结果的种类（`gk3_s1sel`）；第二级以它与`gk3.s1slot`为准，不自己选槽（§5.2第2条） |
+| `gk3.s1tried` | `0` / `1` | `1`=第一级已为`gk3.s1slot`扣过一次`tries`、写回BCAB并预置了`LoaderEntryOneShot`，第二级不重复扣、不重复预置；只能与`boot`同时出现 |
+| `gk3.s1bad` | 如`b6`、`a6,b8` | 可选：这次被第一级拒绝并标为不可启动的槽与原因（`GK3_BOOTC_*`的6–8，最多4项）；第二级逐项记`boot_corrupt`事件（§3.5） |
 
-这是冻结的接口：以后的第一级必须能加载旧第二级，旧第一级也必须能加载新第二级。第二级没有收到`gk3.s1`时按"不经第一级"处理，其余几个键一并不认。
+第二级用`gk3_s1_parse`读这些键：没有`gk3.s1`时按"不经第一级"处理；`gk3.s1abi`不是`2`，或任一键缺失、不合规时记异常日志，同样按"不经第一级"处理（自己选槽、扣`tries`），不fail-open。第一级只加载标记为`s1abi=2`的第二级（§3.6）。
 
 ### 4.4 终止路径
 
-没有任何第二级可用时，第一级在ConOut上输出`gk3boot: no usable boot program under \EFI\gk3boot\`与每个候选的原因；一个版本都没有试过时另起一行`nothing to try: <N> version directories found, none usable; GK3 record <valid|invalid|unreadable>[; <gk3.s1why的各项>]`，说明是没有可用的版本目录（没有，或都按记录与登记排除了），而不是加载失败。第一级不写ESP日志，屏幕是唯一的诊断。然后：
+没有可用的第二级时（两槽都试过，或`gk3.slot`指定的那一槽不行），以及第一级自己出错时（分配内存、读GPT或`misc`失败等），第一级在ConOut上输出`gk3boot: no usable gk3boot second stage in boot_a or boot_b`，其后逐行列出第一级自己的错误与每一次尝试的槽和原因。还没有写回的不可启动标记先写回BCAB（写不进去时另起一行说明）。第一级不写ESP日志，屏幕是唯一的诊断。然后：
 
 - 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`）时写`LoaderConfigTimeoutOneShot=menu-force`（属性`NV|BS|RT`，读回核对），10秒后冷复位：外层显示菜单、不倒计时，用户可以进入其他系统或安装器。
 - 否则（没有bit1，或写入、读回失败）关闭看门狗，60秒后关机。变量没有写好时不复位：复位后外层会按默认项再次启动第一级。
 
-两种结局本身都不复位进入循环，但第一级不停止固件的EC开机看门狗（§5.5）：没人操作时它约60秒后先到，平板关机再开机。外层不倒计时的菜单把它送来的电源键当作确认、启动默认项，60秒后关机的一支也被它抢先；外层的默认项仍是第一级时，平板因此每约一分钟重启一次，直到有人操作。这一情形只在没有任何可用的第二级时出现。
+两种结局本身都不复位进入循环，但第一级不停止固件的EC开机看门狗（§5.5）：没人操作时它约60秒后先到，平板关机再开机。外层不倒计时的菜单把它送来的电源键当作确认、启动默认项，60秒后关机的一支也被它抢先；外层的默认项仍是第一级时，平板因此每约一分钟重启一次，直到有人操作。这一情形只在第一级走终止路径时出现。
 
-### 4.5 试启动与提交
+### 4.5 A/B回退与第二级的更新
 
-```text
-           postinstall写登记文件（新id）
-                 │
-                 ▼ 第一级采纳
- NONE ───────────────────────► PENDING(ver, slot, left) ◄──────────────┐
-  ▲   ▲                            │  第一级每次加载之前left-1           │
-  │   │                            │  次数用完、目录缺失、加载失败、       │ 第一级采纳下一份登记
-  │   │                            │  返回、第二级fail-open、HAL作废       │ （版本不等于cur_ver）
-  │   │                            ▼                                     │
-  │   │                         FAILED(ver) ─────────────────────────────┘
-  │   │                            │  ver留在记录里，目录扫描不选它
-  │   └────────────────────────────┘  第一级采纳下一份登记（版本等于cur_ver）
-  │
-  └── HAL提交：cur_ver = ver
-```
+第二级随boot镜像由update_engine写进目标槽，与同一镜像里的内核出自同一次ROM构建。OTA不在ESP上写第二级；postinstall只在ESP上的第一级缺失或第一级ABI较旧时写入第一级（§2.1）。
 
-- 第二级在`gk3.trial=1`时：fail-open先把试启动标成失败（事件15，aux 4）；选中槽的`boot_x`内容损坏时不写BCAB，标失败（aux 7）、预置`LoaderEntryOneShot`后冷复位，交给当前版本判断（§5.3）。
-- 提交由`boot_control` HAL在开机完成时决定：版本块处于试启动中、这次经第一级启动、`androidboot.gk3boot.trial=1`、`dir`等于`trial_ver`且槽相符时提交（`cur_ver=dir`、清空试启动字段），版本或槽不符时作废。提交后HAL改写指针文件、删除登记文件、回收其余版本目录，失败的版本仍留在记录里。
-- 与A/B槽的试启动叠加：OTA给新槽`tries 6`，postinstall登记`tries=3`。新第二级正常而新ROM无法启动时，三次之后第一级改回当前版本，再由第二级扣完新槽的次数回落到旧槽；新第二级立即失败时，同一次开机改加载当前版本。试启动期间进入recovery或执行端同样消耗试启动次数。
+- OTA把新槽设为active（`15/6/未成功`）。第一级每次开机先为它扣一次`tries`、写回BCAB并预置`LoaderEntryOneShot`，再加载它的第二级。新槽的第二级卡死、被看门狗复位，或新ROM没有开机完成就重启时，外层经`LoaderEntryOneShot`回到`gk3-android.conf`（默认项是别的系统时也是如此），第一级继续扣；`tries`用完后`gk3_select_slot`回落到旧槽，加载的也是旧槽的第二级。
+- 新槽的第二级加载失败或返回时，第一级在同一次开机内把新槽标为不可启动、改选旧槽（§4.2第7步）。
+- 开机完成时Android把新槽标记为成功（`markBootSuccessful`），HAL删除为这次验证预置的`LoaderEntryOneShot`（§5.7）。
+- BCB不为空的那一次（进recovery、执行端）第一级不扣`tries`；之后仍启动Android的由第二级扣（§5.2第3条）。
+- 一个槽的boot镜像里没有可用的第二级（例如刷入了不带second段的boot镜像，或是ROM 1.0.0的boot镜像）时，第一级拒绝启动这一槽，把它标为不可启动（§4.2第4步）。
 
 ## 5. 第二级（`gk3boot.efi`）
 
+第二级放在boot镜像的second段里（§3.6），由第一级从内存加载。不经第一级直接启动它时（例如开发时）也能运行，这时它自己选槽、扣`tries`（§5.2）。
+
 ### 5.1 选项（LoadOptions）
 
-以空格分隔的键值，未识别的键忽略；值不合法时fail-open（§5.6）。经第一级启动时，条目的`options`由第一级原样转交。
+以空格分隔的键值，未识别的键忽略；值不合法时fail-open（§5.6）。经第一级启动时，条目的`options`由第一级去掉它自己的键后转交（§4.3）。
 
 | 选项 | 取值 | 说明 |
 |---|---|---|
-| `gk3.s1`、`gk3.s1abi`、`gk3.ver`、`gk3.trial`、`gk3.s1why` | 见§4.3 | 第一级交来的键。值不合规时记日志、按缺省处理，不fail-open |
-| `gk3.observe` | `0` / `1` | `1`=观察模式：决策照算，"会怎么做"只记日志；不写`misc`、不扣`tries`、不消费BCB，每次开机写一份ESP日志。`0`或不给=动作模式 |
+| `gk3.s1`、`gk3.s1abi`、`gk3.s1slot`、`gk3.s1sel`、`gk3.s1tried`、`gk3.s1bad` | 见§4.3 | 第一级交来的键。不合规时记异常日志、按不经第一级处理，不fail-open |
+| `gk3.observe` | `0` / `1` | `1`=观察模式：决策照算，"会怎么做"只记日志；不写`misc`、不扣`tries`、不消费BCB，每次开机写一份ESP日志；第一级也不扣`tries`。`0`或不给=动作模式 |
 | `gk3.dispatch` | `0` / `1` | BCB分派与异常进执行端的开关，缺省`1`（编译期`DISPATCH_DEFAULT`）；`0`只用于调试 |
-| `gk3.slot` | `a` / `b` | 强制启动这一槽（调试用）；动作模式下不扣`tries`、不跳转`noslot`/`merging`/`bootloop`，仍更新GK3记录并写ESP日志 |
-| `gk3.hint` | `a` / `b` | BCAB无效时启动的槽；缺省取记录里的`last_slot`，再没有就是`_a` |
+| `gk3.slot` | `a` / `b` | 强制启动这一槽（调试用）；第一级只加载这一槽的第二级（`gk3.s1sel=forced`）；动作模式下不扣`tries`、不跳转`noslot`/`merging`/`bootloop`，仍更新GK3记录并写ESP日志 |
+| `gk3.hint` | `a` / `b` | BCAB无效时启动的槽；缺省取记录里的`last_slot`，再没有就是`_a`。第一级用同样的规则 |
 | `gk3.action` | `fastboot` / `menu` | 直接进执行端（`why=fastboot`/`menu`），不看分派开关、不碰BCB；执行端不可用时fail-open；带它的条目是专用条目（§5.7） |
 | `gk3.fbtcp` | `0` / `1` | 原样传给执行端，打开TCP 5554（开发用，不认证） |
 | `gk3.initrd` | ESP上的路径 | 第三方Recovery：用这一份initrd、`boot_x`的内核启动（§5.8），带它的条目是专用条目；与`gk3.action`同时给出时判非法 |
@@ -310,11 +293,13 @@ id=<16位小写十六进制，不为全0>
 
 ### 5.2 选槽与BCB分派
 
-1. **提示槽**：`gk3.hint`给出时用它；否则取记录里的`last_slot`（第二级每次启动Android时写入）；都没有就是`_a`。
-2. **正常选槽（`gk3_select_slot`）**：
-   - BCAB的CRC或头字段无效：启动提示槽，不写BCAB，记`event=bcab_invalid`（HAL随后重建BCAB）。
-   - BCAB有效：选`priority`最高的可启动槽（平手取`_a`）。最高优先级的槽不可启动而另一槽可启动时：VAB `merge_status == MERGING`则拒绝回落（`GK3_SEL_MERGING`），否则回落到另一槽，记`event=fallback`。两槽都不可启动：`GK3_SEL_NOSLOT`。
-3. **扣减`tries_remaining`**：选中的槽`successful_boot == 0 && tries_remaining > 0`时，动作模式下减1、重算CRC32写回BCAB并读回核对；写不进去就fail-open。已标成功的槽BCAB逐字节不动。
+1. **提示槽**：`gk3.hint`给出时用它；否则取记录里的`last_slot`（第二级每次启动Android时写入）；都没有就是`_a`。第一级用同样的规则。
+2. **选槽**：
+   - 经第一级（`s1_selection`）：用第一级交来的`gk3.s1slot`与`gk3.s1sel`，不调用`gk3_select_slot`（第一级扣过`tries`之后再选，`tries`扣到0的槽会被换掉）；active槽与是否回落仍按BCAB算。BCAB无效时启动`gk3.s1slot`，即第一级加载第二级的那一槽；`gk3.s1sel=boot`而第二级读到的BCAB无效时同样按BCAB无效处理。
+   - 不经第一级（`gk3_select_slot`，第一级用的也是它）：
+     - BCAB的CRC或头字段无效：启动提示槽，不写BCAB，记`event=bcab_invalid`（HAL随后重建BCAB）。
+     - BCAB有效：选`priority`最高的可启动槽（平手取`_a`）。最高优先级的槽不可启动而另一槽可启动时：VAB `merge_status == MERGING`则拒绝回落（`GK3_SEL_MERGING`），否则回落到另一槽，记`event=fallback`。两槽都不可启动：`GK3_SEL_NOSLOT`。
+3. **扣减`tries_remaining`**：选中的槽`successful_boot == 0 && tries_remaining > 0`时减1（`gk3_bcab_mark_attempt`）。经第一级且`gk3.s1tried=1`时第一级已经扣过、写回了BCAB，第二级不重复扣，也不写BCAB；`gk3.s1tried=0`而这一次仍启动Android时（例如BCB被清掉之后）由第二级扣。动作模式下重算CRC32写回BCAB并读回核对，写不进去就fail-open。进recovery、执行端的那一次不写BCAB。已标成功的槽BCAB逐字节不动。
 4. **BCB分类与分派（`gk3_bcb_classify` / `gk3_dispatch_plan`）**：
    - `command`为空：正常启动Android。
    - `bootonce-bootloader` / `boot-fastboot`：进执行端（`why=bootloader` / `why=fastboot`），进入之前清空BCB。
@@ -325,31 +310,32 @@ id=<16位小写十六进制，不为全0>
    - `boot-quiescent`或未知的非空命令：清空BCB并记`bcb_dropped`，正常启动Android。
    - **首跑迁移（`gk3_rec_migrate`）**：分派开着而GK3记录没有`migrated`位时，`misc`里的历史BCB只清空、不执行，置`migrated`位并记`migrated`事件（清掉的BCB另记`bcb_dropped`），防止升级之前遗留的`--wipe_data`在升级后意外触发擦除。
    - 分派关着时只记录看到的BCB（`bcb_ignored`，同一份只记一次），不消费。
-5. **进执行端的其他情形**：两槽都不可启动（`why=noslot`）、合并中不许换槽（`why=merging`）、已确认的槽连续`GK3_BOOTLOOP_THRESHOLD`次没有开机完成（`why=bootloop`）。执行端缺失或读不出时记日志、照常启动Android，不消费BCB；`noslot`、`merging`时Android也无法启动，fail-open。用户自己选的执行端（启动菜单的刷机模式、`gk3.action`专用条目）不可用时同样fail-open，不改启动Android，试启动版本上这也把试启动标成失败（§5.6第2步，`fastboot.img`属于版本目录）；BCB与`bootloop`不在此列：BCB不消费，fail-open会在每次开机重现。进执行端的那一次不扣`tries`、不加`boot_streak`。
+5. **进执行端的其他情形**：两槽都不可启动（`why=noslot`）、合并中不许换槽（`why=merging`）、已确认的槽连续`GK3_BOOTLOOP_THRESHOLD`次没有开机完成（`why=bootloop`）。执行端不可用（第二级构建时没有嵌入`fastboot.img`，或两槽的内核都读不出）时记日志、照常启动Android，不消费BCB；`noslot`、`merging`时Android也无法启动，fail-open。用户自己选的执行端（启动菜单的刷机模式、`gk3.action`专用条目）不可用时同样fail-open，不改启动Android；BCB与`bootloop`不在此列：BCB不消费，fail-open会在每次开机重现。进执行端的那一次不扣`tries`、不加`boot_streak`。
 6. **`boot_x`是否带recovery（`gk3_ramdisk_scan`）**：ROM以`BOARD_USES_RECOVERY_AS_BOOT`构建时，`boot_x`的ramdisk就是recovery的ramdisk，正常启动用的文件位于其中的`first_stage_ramdisk/`。first stage init只在cmdline带`androidboot.force_normal_boot=1`时切入该目录启动Android，否则进入recovery；旧结构的ramdisk没有这个目录，带上该参数反而无法启动。按AOSP的约定，`boot_x`自身的cmdline不含这个参数，由引导程序决定是否添加。第二级因此解压ramdisk、查看文件名：
    - 正常启动只看`first_stage_ramdisk/`，有则追加该参数（与first stage init的判据相同）。
    - recovery类请求还要求根目录下有`system/bin/recovery`，两者都有才交给recovery，否则照旧进执行端。
-   - 直连条目不经过第二级，写这些条目的程序按同一判据（同一个`gk3_ramdisk_scan`）在`options`里加上该参数：执行端`flash:boot_x`后的ESP同步（§6.5）与旧版OTA postinstall。
+   - 直连条目不经过第二级，写这些条目的程序按同一判据（同一个`gk3_ramdisk_scan`）在`options`里加上该参数：执行端`flash:boot_x`后的ESP同步（§6.5）与OTA postinstall在旧布局上的同步（§2.3）。
    - 支持gzip（缺省）、lz4 legacy（`BOARD_RAMDISK_USE_LZ4`）与不压缩的newc cpio；多个gzip成员、多份cpio首尾相接时按内核解initramfs的方式依次读取。修改ramdisk的压缩方式之前须先让第二级支持新格式，否则会按旧结构处理：正常启动不加该参数，启动后进入的是recovery。
    - 解压使用64 KiB环形窗口，要找的文件名都已见到即停止；不核对gzip的CRC32（整份`boot_x`已核对过SHA-1）。mkbootfs按名字排序写入条目，`first_stage_ramdisk/`排在前面，正常启动只需解压几KB。
-7. **动作模式的GK3记录**：`boot_streak +1`（开机完成由HAL清零），回落、BCB等事件追加进事件环，写入`last_slot`，清零停用字段，第二级版本块其余字节原样带过；写后读回，写不进去只记日志、照常启动（记录是参考信息）。
+7. **动作模式的GK3记录**：`boot_streak +1`（开机完成由HAL清零），回落、BCB等事件追加进事件环，`gk3.s1bad`的每一项补记`boot_corrupt`，写入`last_slot`，清零停用字段，本版不认识的字节原样带过；写后读回，写不进去只记日志、照常启动（记录是参考信息）。记录的版本号不是1时不重建、不写（§3.3）。
 
 ### 5.3 `boot_x`损坏时换槽
 
 动作模式、未强制槽、不是第三方Recovery、选槽结果为正常启动时，第二级在写BCAB之前读入整份`boot_x`、校验SHA-1(id)并检查内核、ramdisk与dtb，错误分两类：
 
-- **内容错误**（头解析失败、头版本不是2、`total_size`不合理、SHA-1(id)不符、内核不是PE、没有ramdisk、FDT无效）：记`boot_corrupt`事件，在BCAB里把该槽标为不可启动（`SetSlotAsUnbootable`），重新选槽（可能得到另一槽、`noslot`或`merging`），即使没有扣`tries`也写BCAB。另一槽也是内容错误时同样标记，结果为`noslot`。
+- **内容错误**（头解析失败、头版本不是2、`total_size`不合理、SHA-1(id)不符、内核不是PE、没有ramdisk、FDT无效）：记`boot_corrupt`事件，在BCAB里把该槽标为不可启动（`SetSlotAsUnbootable`），即使没有扣`tries`也写BCAB。
+  - 经第一级：第二级就来自这一槽，不在这里换槽。BCAB写回并读回核对之后（写不进去就fail-open）写GK3记录，预置`LoaderEntryOneShot`（§5.7）后冷复位，由第一级重新选槽、加载另一槽自己的第二级。这次开机外层读到`LoaderEntryOneShot`时已经删除了它（这次可能就是按它进来的），不再预置的话，复位后外层启动自己的默认项；默认项是别的系统时，Android要等用户手动选择。
+  - 不经第一级：重新选槽（可能得到另一槽、`noslot`或`merging`）。另一槽也是内容错误时同样标记，结果为`noslot`。
 - **读取错误**（GPT里没有`boot_x`、分配内存失败、I/O错误）：可能只是这一次的故障，不写BCAB、不换槽，fail-open。标记是持久的，误标会把完好的槽永久换成另一槽，而另一槽可能是更旧的Android。
-- 试启动版本（`gk3.trial=1`）发现内容错误时不写BCAB：把试启动标为失败（aux 7），预置`LoaderEntryOneShot`（§5.7）后冷复位，由第一级改加载当前版本、按同样的规则判断。新第二级的判断若有误，回到当前版本也撤不回BCAB里的标记。这次开机外层读到`LoaderEntryOneShot`时已经删除了它（这次可能就是按它进来的），不再预置的话，复位后外层启动自己的默认项；默认项是别的系统时，Android要等用户手动选择。
 
 观察模式只记"会怎么做"。
 
 ### 5.4 交接与cmdline
 
 1. **读取并校验`boot_x`**：从唯一定位的目标盘读取`boot_a`或`boot_b`，校验Android Boot Image Header v2，提取kernel、ramdisk、dtb，并按AOSP `mkbootimg`的规则对5个分段（`kernel`、`ramdisk`、`second`、v1起的`recovery_dtbo`、v2的`dtb`）逐段哈希`data || le32(size)`，计算SHA-1并与头部的`id[0..19]`比对。
-2. **安装DTB与initrd**：dtb拷贝至`EfiACPIReclaimMemory`并以`InstallConfigurationTable(&EfiDtbTableGuid, ...)`注册；在新句柄上安装`EFI_DEVICE_PATH_PROTOCOL`（`LINUX_EFI_INITRD_MEDIA_GUID`）与`EFI_LOAD_FILE2_PROTOCOL`，由内核EFI Stub回调读取initrd（启动Android时为`boot_x`的ramdisk，进执行端时为本版本目录的`fastboot.img`，第三方Recovery时为ESP上的那一份）。
+2. **安装DTB与initrd**：dtb拷贝至`EfiACPIReclaimMemory`并以`InstallConfigurationTable(&EfiDtbTableGuid, ...)`注册；在新句柄上安装`EFI_DEVICE_PATH_PROTOCOL`（`LINUX_EFI_INITRD_MEDIA_GUID`）与`EFI_LOAD_FILE2_PROTOCOL`，由内核EFI Stub回调读取initrd（启动Android时为`boot_x`的ramdisk，进执行端时为嵌在第二级里的`fastboot.img`，第三方Recovery时为ESP上的那一份）。
 3. **拼接cmdline**：
-   - Android（`gk3_cmdline_android`）：以`boot_x`内置的cmdline为底，去掉冲突的键后追加`androidboot.slot_suffix=_<a|b> androidboot.bootloader=gk3boot-<版本> androidboot.gk3boot.event=<...> [androidboot.gk3boot.s1=<第一级版本> androidboot.gk3boot.dir=<版本目录>] [androidboot.gk3boot.trial=1] [androidboot.gk3boot.s1why=<原因>] androidboot.gk3boot.mode=<observe|action> [androidboot.gk3boot.streak=<N>] [androidboot.gk3boot.dispatch=1] [androidboot.serialno=<整机序列号>] [androidboot.force_normal_boot=1] [drm_client_lib.active= quiet]`。`s1`、`dir`只在经第一级启动时出现，`trial`只在试启动时出现，`s1why`只在有`gk3.s1why`时出现。`boot_x`内置cmdline里的`androidboot.force_normal_boot`总是去掉，只在`boot_x`带recovery且不是进入recovery时追加（§5.2第6条）。`drm_client_lib.active=`（值留空）与`quiet`只在正常启动Android时追加，`boot_x`内置cmdline里已有的键照它的（§5.10）。
+   - Android（`gk3_cmdline_android`）：以`boot_x`内置的cmdline为底，去掉冲突的键后追加`androidboot.slot_suffix=_<a|b> androidboot.bootloader=gk3boot-<版本> androidboot.gk3boot.event=<...> [androidboot.gk3boot.s1=<第一级版本>] androidboot.gk3boot.mode=<observe|action> [androidboot.gk3boot.streak=<N>] [androidboot.gk3boot.dispatch=1] [androidboot.gk3boot.executor=1] [androidboot.serialno=<整机序列号>] [androidboot.force_normal_boot=1] [drm_client_lib.active= quiet]`。`s1`只在经第一级启动时出现；`executor`只在这个第二级带执行端时出现，HAL据此与`dispatch`判断执行端是否可用。`boot_x`内置cmdline里的`androidboot.force_normal_boot`总是去掉，只在`boot_x`带recovery且不是进入recovery时追加（§5.2第6条）。`drm_client_lib.active=`（值留空）与`quiet`只在正常启动Android时追加，`boot_x`内置cmdline里已有的键照它的（§5.10）。
    - 执行端（`gk3_cmdline_fastboot`）：去掉`androidboot.*`与`init=`，追加`panic=10 gk3.mode=fastboot gk3.why=<...> gk3.slot=<a|b> gk3.bootver=<版本> gk3.disk=<misc的PARTUUID> gk3.esp=<ESP的PARTUUID> [gk3.dispatch=1] [gk3.fbtcp=1] [gk3.serialno=<整机序列号>]`。
    - 整机序列号：启动时从固件的SMBIOS表取（`core/src/smbios.c`），先Type 1再Type 3，取舍规则与`device/huawei/gaokun3/bin/gaokun3-serialno.sh`相同。init把`androidboot.serialno`转成`ro.boot.serialno`与`ro.serialno`，recovery不挂载vendor，也靠它得到序列号；执行端用`gk3.serialno`作USB序列号与`getvar serialno`。取不到可用的值时不传，执行端用缺省值`gaokun3`。
 4. **启动内核**：对kernel切片调用`LoadImage`（设备路径为含`GK3_PAYLOAD_GUID`的Vendor Media Device Path），把UTF-16LE的cmdline设为`LoadedImage->LoadOptions`，再`StartImage`。看门狗随内核EFI Stub调用`ExitBootServices`自动关闭。交接返回时fail-open。
@@ -364,7 +350,7 @@ id=<16位小写十六进制，不为全0>
 |---|---|---|
 | 启动 Android / Start Android | 总是 | 照常往下走（选槽、扣`tries`、写记录、交接） |
 | 恢复模式 / Recovery | 选中槽的`boot_x`可用，且ramdisk同时有`first_stage_ramdisk/`与`system/bin/recovery` | 启动`boot_x`里的recovery；不碰BCB、不扣`tries`、不计`boot_streak` |
-| 刷机模式 / Fastboot | 本版本目录有`fastboot.img`，且至少一个槽的`boot_x`可用 | `why=fastboot`进执行端；`fastboot.img`读不出、不是gzip或两槽的内核都读不出时fail-open（§5.6） |
+| 刷机模式 / Fastboot | 第二级带执行端（构建时嵌入了`fastboot.img`），且至少一个槽的`boot_x`可用 | `why=fastboot`进执行端；嵌入的`fastboot.img`不是gzip或两槽的内核都读不出时fail-open（§5.6） |
 | 第三方 Recovery / Third-party recovery | `EFI/gk3recovery/ramdisk.img`存在，且选中槽的`boot_x`可用 | 等同`gk3.initrd=EFI/gk3recovery/ramdisk.img`（§5.8） |
 | 其他系统 / Other systems | 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`） | 写`LoaderConfigTimeoutOneShot=menu-force`（`NV|BS|RT`，UCS-2加结尾NUL，写后读回）后冷复位，外层显示菜单、不倒计时（EC开机看门狗仍在开机约60秒时到期，§5.5：外层为systemd-boot时总是如此，为Visor时只在无人操作时）；写不进去时留在菜单里，上方显示"无法设置启动管理器变量" |
 | 关机 / Power off | 总是 | 这次运行预置过`LoaderEntryOneShot`且它仍是写下的值时先删除（§5.7），然后`ResetSystem(EfiResetShutdown)` |
@@ -377,8 +363,8 @@ id=<16位小写十六进制，不为全0>
 
 可恢复的处理（换槽、进执行端）都做过之后仍无法启动Android时（执行端不可用、`boot_x`都已损坏或无法读取、交接返回、选项不合法、未找到盘等），第二级：
 
-1. 记日志并写入ESP（§5.9），屏幕上显示原因。
-2. 这次是试启动版本、不是观察模式且记录可写时，把试启动标成失败（事件15，aux 4）。
+1. 记日志并写入ESP（§5.9）。
+2. 打开屏幕输出（动作模式平时不在屏幕上输出文字），在ConOut上显示原因。
 3. 有GOP时显示fail-open菜单：上方为标题"无法启动 Android / Android cannot be started"与原因（ASCII，按屏宽折行，最多4行），下方为§5.5中当时可用的项。"启动 Android"在这里表示重试：预置`LoaderEntryOneShot`（§5.7）后冷复位。选恢复模式、刷机模式、第三方Recovery后若再次失败，回到本菜单并换成新的原因。输入与300秒无输入关机同§5.5。
 4. 没有GOP时原因已在ConOut上，关闭看门狗与EC开机看门狗（§5.5），60秒后关机。
 
@@ -386,15 +372,18 @@ id=<16位小写十六进制，不为全0>
 
 ### 5.7 预置`LoaderEntryOneShot`
 
-交给`boot_x`里的recovery、执行端、第三方Recovery之前，fail-open菜单里"启动 Android"冷复位之前，试启动版本发现`boot_x`内容损坏、标失败后冷复位之前（§5.3），以及动作模式下还在验证的开机（第一级的试启动`gk3.trial=1`，选项解析完、画Logo之前就写；这次扣了选中槽的`tries`，即新槽还没有标记成功，写完BCAB就写），第二级把`LoaderEntryOneShot`写成外层这次开机写下的`LoaderEntrySelected`（属性`NV|BS|RT`，写后读回），从那里重启（例如恢复出厂设置之后）或中途崩溃仍回到这个条目，不会进入外层的默认项。外层读到`LoaderEntryOneShot`就删除它，所以每次开机都要写；同一次运行里已经写过、值还在时不再写。
+交给`boot_x`里的recovery、执行端、第三方Recovery之前，fail-open菜单里"启动 Android"冷复位之前，经第一级时发现`boot_x`内容损坏、标为不可启动后冷复位之前（§5.3），以及动作模式下还在验证的开机（第二级这次扣了选中槽的`tries`，即新槽还没有标记成功；写完BCAB就写），第二级把`LoaderEntryOneShot`写成外层这次开机写下的`LoaderEntrySelected`（属性`NV|BS|RT`，写后读回），从那里重启（例如恢复出厂设置之后）或中途崩溃仍回到这个条目，不会进入外层的默认项。外层读到`LoaderEntryOneShot`就删除它，所以每次开机都要写；同一次运行里已经写过、值还在时不再写。
 
-不写的情况（只记日志）：外层的`LoaderFeatures`没有bit3（`ENTRY_ONESHOT`）；没有`LoaderEntrySelected`或它不是ASCII；条目是专用条目（带`gk3.action`或`gk3.initrd`）：它的ID就是专用条目自己，从执行端重启会再次进入执行端。写不进去时记异常日志，照常交接。已经验证过的正常启动不预置：Android里的普通重启进外层的默认项，只有必须交给gk3boot的重启（misc里有待执行的BCB、新槽验证中、OTA装好等着启动）由HAL在关机钩子里写；还在验证的开机预置的值由HAL在开机完成时删除（值仍等于`LoaderEntrySelected`、且下一次重启不必交给gk3boot时；与关机钩子在misc的`flock`下串行），所以开机过程中崩溃时外层回到这里扣次数、回落，开机完成之后的重启照常进外层的默认项。在启动菜单或fail-open菜单里关机时，撤销这次运行写下的值。已知限制：试启动版本在解析完选项之前就卡死或复位（第一级`StartImage`到这里的一段）时，外层仍启动它的默认项。
+第一级扣了`tries`时由第一级在加载第二级之前预置（§4.2第5步）。第二级收到`gk3.s1tried=1`时不重复写；值仍等于`LoaderEntrySelected`时把它当作这次运行写下的值（`adopt_s1_oneshot`），关机时照样撤销。
+
+不写的情况（只记日志）：外层的`LoaderFeatures`没有bit3（`ENTRY_ONESHOT`）；没有`LoaderEntrySelected`或它不是ASCII；条目是专用条目（带`gk3.action`或`gk3.initrd`）：它的ID就是专用条目自己，从执行端重启会再次进入执行端。写不进去时记异常日志，照常交接。已经验证过的正常启动不预置：Android里的普通重启进外层的默认项，只有必须交给gk3boot的重启（misc里有待执行的BCB、新槽验证中、OTA装好等着启动）由HAL在关机钩子里写；还在验证的开机预置的值由HAL在开机完成时删除（值仍等于`LoaderEntrySelected`、且下一次重启不必交给gk3boot时；与关机钩子在misc的`flock`下串行），所以开机过程中崩溃时外层回到这里扣次数、回落，开机完成之后的重启照常进外层的默认项。在启动菜单或fail-open菜单里关机时，撤销这次运行写下的值。
 
 关机时撤销：不撤销的话，下一次按电源键外层直接启动这个条目，而不是它的默认项。`LoaderEntryOneShot`仍等于`LoaderEntrySelected`时删除它，否则不动。
 
 - 在执行端里关机（主菜单的Power off、Fastboot的`shutdown`（`powerdown`）命令、空闲关机）之前，`/init`在后台运行`gk3-fastbootd --clear-oneshot`，两者的数据逐字节相同时删除。子命令开头调用`alarm(5)`，5秒内没有结束时由`SIGALRM`结束，`/init`记下退出码142。`SIGALRM`只在进程处于可中断的等待中（例如等待efivarfs的锁）或返回用户态时生效：uefisecapp的调用本身卡住时，进程处于不可中断的等待中，`SIGALRM`无法结束它；调用较慢、超过5秒才完成时，进程在系统调用返回时才结束，这时`LoaderEntryOneShot`可能已删除。所以`/init`最多等6秒，到时不论结果都执行`poweroff -f`，没等到时记一行日志。`efivarfs`没有挂载时不检查，只记一行日志。
-- 第二级预置之后交接失败、在fail-open菜单里关机（选择关机、300秒无输入、没有GOP时60秒后）之前，第二级自己删除这次写下的值；它已被改写时不动，删除失败时记异常日志，照常关机。
-- 冷复位之前不撤销（fail-open菜单的"启动 Android"与"其他系统"、试启动版本标失败后）：复位后外层读到它就删除，重试与试启动标失败后要回到的正是这个条目。
+- 第二级预置（或接手第一级预置的值）之后交接失败、在fail-open菜单里关机（选择关机、300秒无输入、没有GOP时60秒后）之前，第二级自己删除这次写下的值；它已被改写时不动，删除失败时记异常日志，照常关机。
+- 第一级为一槽预置之后，这一槽的第二级加载失败或返回时，第一级在重新选槽之前删除它（§4.2第7步）。
+- 冷复位之前不撤销（fail-open菜单的"启动 Android"与"其他系统"、`boot_x`内容损坏标为不可启动后）：复位后外层读到它就删除，重试与第一级重新选槽要回到的正是这个条目。
 
 已知限制：AOSP recovery与第三方Recovery里关机时无法撤销（它们不经我们的代码），下一次开机进入预置的条目。
 
@@ -425,7 +414,7 @@ id=<16位小写十六进制，不为全0>
 
 ### 6.1 分工
 
-`fastboot.img`由第二级搭配当前槽`boot_x`中的Android内核拉起，分两层：
+`fastboot.img`嵌在第二级里（§3.6），由第二级搭配`boot_x`中的Android内核拉起，分两层：
 
 - **`/init`（PID 1，POSIX shell + `gk3-fbi`静态辅助程序）**：挂载`proc`/`sys`/`devtmpfs`/`configfs`/`functionfs`与`efivarfs`，持有`wake_lock`防止休眠，配置USB角色（`/sys/class/usb_role/a600000.usb-role-switch/role`）与ConfigFS Gadget（`0x18d1:0x4ee0`），加载Terminus 32×16字体并在`tty0`渲染文本菜单，监听按键（音量上/下、电源键、键盘盖的方向键/回车/Esc），管理`gk3-fastbootd`的生命周期，无主机连接且无按键操作满30分钟（`GK3_IDLE_TIMEOUT=1800`）时关机。
 - **`gk3-fastbootd`（C11静态二进制）**：以`--usb-nosetup`向`$GK3_FFS/ep0`写入FunctionFS描述符（`/init`看到`ep1`后绑定UDC `a600000.usb`），处理Fastboot协议命令、分区擦写、LP元数据解析与ESP同步；另提供`/init`调用的子命令。
@@ -485,9 +474,10 @@ id=<16位小写十六进制，不为全0>
 
 | 组件 | 路径 | 与本仓库的关系 |
 |---|---|---|
-| `boot_control` HAL扩展 | `device/huawei/gaokun3/boot_control/` | 开机完成后清零`boot_streak`、取出未通知的事件；按§4.5提交或作废试启动、改写指针文件、删除登记文件、回收版本目录，并完成从0.3.0布局迁移后的清理；开机完成时删除第二级为还在验证的开机预置的`LoaderEntryOneShot`，必须交给gk3boot的重启（BCB待执行、新槽验证中或等着启动）在关机钩子里写它；导出外层的条目与默认项，处理系统设置发来的"重启到引导菜单"、"重启到指定的系统"与"默认系统"请求 |
-| OTA postinstall | `device/huawei/gaokun3/bin/gaokun3-ota-postinstall.sh` | 把ROM自带的版本写入`EFI/gk3boot/<版本>/`并写登记文件；从0.3.0布局迁移时另写第一级、`gk3-android.conf`、指针文件并改写旧入口条目（§2.3） |
-| 安装器 | [installer](https://github.com/gaokun3-dev/installer) | 写入外层、第一级、单一条目、安装器锁定的版本目录与指针文件，用`gk3_misc_build_install`初始化`misc` |
+| `boot_control` HAL扩展 | `device/huawei/gaokun3/boot_control/` | 开机完成后清零`boot_streak`、取出未通知的事件；经第一级启动时完成从旧布局迁移后的清理（§2.3）；开机完成时删除第一级或第二级为还在验证的开机预置的`LoaderEntryOneShot`，必须交给gk3boot的重启（BCB待执行、新槽验证中或等着启动）在关机钩子里写它；按`androidboot.gk3boot.dispatch`与`executor`导出执行端是否可用；导出外层的条目与默认项，处理系统设置发来的"重启到引导菜单"、"重启到指定的系统"与"默认系统"请求 |
+| OTA postinstall | `device/huawei/gaokun3/bin/gaokun3-ota-postinstall.sh` | ESP上的第一级缺失或第一级ABI较旧时写入ROM自带的第一级（§2.1）；旧布局上另同步目标槽的内核副本与直连条目，写`gk3-android.conf`并改写旧入口条目（§2.3）。第二级随boot镜像由update_engine写入，postinstall不处理 |
+| ROM构建 | `device/huawei/gaokun3/`（`BoardConfig.mk`、`device.mk`、`prebuilt-gk3boot/`） | `TARGET_BOOTLOADER_IS_2ND := true`，第二级复制为`$(PRODUCT_OUT)/2ndbootloader`，由构建系统以`mkbootimg --second`放进boot镜像；`BOARD_PREBUILT_BOOTLOADER`为第一级，第一级另装进`/vendor/boot/gk3boot/`供postinstall写入ESP |
+| 安装器 | [installer](https://github.com/gaokun3-dev/installer) | 写入外层、第一级与单一条目，用`gk3_misc_build_install`初始化`misc`；旧布局按§2.3的规则清理 |
 
 HAL经已挂载的`efivarfs`读写BLI变量；ROM里的`ro.boot.gk3boot.*`来自第二级追加的`androidboot.gk3boot.*`（§5.4）。
 
@@ -496,7 +486,7 @@ HAL经已挂载的`efivarfs`读写BLI变量；ROM里的`ro.boot.gk3boot.*`来自
 ### 8.1 宿主单元测试
 
 ```bash
-# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 933条断言，含按键判定、第二级版本块、第一级的决定与EC开机看门狗）
+# 编译libgk3core、gk3-misc与fastbootd并运行全部宿主测试（libgk3core 840条断言，含按键判定、两级加载与EC开机看门狗）
 make check
 
 # gk3-misc init与子命令的独立校验
@@ -516,7 +506,8 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的硬件探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省51个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*）
+# 第一级与第二级：QEMU端到端（缺省42个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
+# build/里已有fastboot.img与测试内核时另有exec-*）
 bash scripts/test-boot.sh
 
 # gk3-fastbootd：协议、白名单、sparse、LP、VAB守卫、ESP与子命令（静态版、ASan/UBSan版各311项）
@@ -529,7 +520,7 @@ bash scripts/test-initramfs.sh
 bash scripts/test-executor.sh all
 ```
 
-- QEMU场景的测试盘由`qemu/fixture.py`生成。`--layout s1`为新布局：外层systemd-boot（`timeout 0`）、第一级、版本目录、指针文件、`gk3-android.conf`，场景给出第二级选项时另有排在最前的测试条目`gk3-s1test.conf`；`--layout legacy`为0.3.0的旧布局，用v0.3.0发布版的`gk3boot.efi`（`qemu/fetch-legacy-efi.sh`按sha256从release取得）。场景列表与各自的判据见`qemu/run-boot-tests.sh`的开头，分为观察模式、动作模式与BCB分派、`boot_x`损坏、recovery放在boot里、启动菜单与fail-open、两级加载（`s1-*`）、从0.3.0迁移（`legacy-*`）、执行端（`exec-*`）、外层换成Visor（`visor-*`）几组。
+- QEMU场景的测试盘由`qemu/fixture.py`生成。ESP为`--layout s1`：外层systemd-boot（`timeout 0`）、第一级与`gk3-android.conf`，场景给出第二级选项时另有排在最前的测试条目`gk3-s1test.conf`。第二级不在ESP上：`boot_a`、`boot_b`镜像（头版本2）的second段里各放一份本次构建的`gk3boot.efi`（`mkdisk --second-a`/`--second-b`）；也可以是空的，或是`qemu/fake-s2.c`编出的带标记的假第二级（打印、返回、复位三种）；`second-set`在两次开机之间换掉一槽的second段。用到执行端的场景另编一份嵌入执行端的第二级（`make -C efi B=… FASTBOOT_IMG=…`）放进second段。场景列表与各自的判据见`qemu/run-boot-tests.sh`的开头，分为观察模式、动作模式与BCB分派、`boot_x`损坏、recovery放在boot里、执行端（`exec-*`）、启动菜单与fail-open、两级加载（`s1-*`）、外层换成Visor（`visor-*`）几组。
 - 需要启动Linux的场景在`boot_x`里放Debian的通用arm64内核（`qemu/fetch-test-kernel.sh`，或用`GK3_TEST_KERNEL`给出）与测试initramfs，它的`/init`打印cmdline、dtb与initrd的标记后关机，判定脚本据此核对交接的结果。
 - QEMU里没有PMIC，启动菜单只能用`gk3.menupick`进入；按键判定由主机单测覆盖。fail-open菜单不给`gk3.menupick`时会画出来，`failopen-keys`经串口输入方向键与回车选择菜单项。
 - `GK3_VISOR_EFI`给出Visor fork的`visor_aa64.efi`时另跑`visor-*`：外层换成Visor（`fixture.py mkdisk --visor`，`boot.conf`按安装器写入的内容），核对Visor给出的条目ID、`LoaderEntryOneShot`时不显示菜单、`LoaderConfigTimeoutOneShot=menu-force`时显示菜单（第一级的终止路径与第二级的"其他系统"）。Visor的菜单不在串口上输出，判定读它写在ESP上的`\EFI\visor\boot.log`。
@@ -545,19 +536,21 @@ bash scripts/test-executor.sh all
 
 ### 8.4 版本与发布
 
-版本串由`scripts/version.sh`给出：HEAD正好是发布tag `vX.Y.Z`（预发布为`vX.Y.Z-rc.N`）时为`X.Y.Z`，其后的提交为`git describe`的形式（如`0.4.0-3-g0123456789ab`），工作树有未提交的改动时加`.dirty`。第一级与第二级的版本串相同（同一提交构建），进入`androidboot.bootloader=gk3boot-<版本>`、第一级的标记`gk3boot-stage1 <版本>`与ESP上的`EFI/gk3boot/<版本>/`。
+版本串由`scripts/version.sh`给出：HEAD正好是发布tag `vX.Y.Z`（预发布为`vX.Y.Z-rc.N`）时为`X.Y.Z`，其后的提交为`git describe`的形式（如`0.4.0-3-g0123456789ab`），工作树有未提交的改动时加`.dirty`。第一级与第二级的版本串相同（同一提交构建），进入`androidboot.bootloader=gk3boot-<版本>`与两级的标记（第一级`gk3boot-stage1 <版本> s1abi=2`、第二级`gk3boot-second s1abi=2 <版本>`，§3.6）；`efi/Makefile`在构建时按`gk3_s2_ver_ok`的规则检查版本串。
 
-本版是0.4.0的预发布（最近的tag为`v0.4.0-rc.2`，正式版`v0.4.0`尚未打）：两级加载（第一级ABI 1、记录版本块layout 1、登记文件格式1）、单一条目、启动菜单、`boot_x`损坏时换槽、执行端的Other systems，并删除了双系统功能（Windows由外层启动）。
+本版的接口：第二级放在boot镜像的second段（§3.6），第一级ABI 2（§4.3），GK3记录v1与版本块layout 1（§3.3、§3.4）。另有单一条目、启动菜单、`boot_x`损坏时换槽与执行端的Other systems；Windows等其他系统由外层启动。
 
-`scripts/build-prebuilt.sh <输出目录>`先运行主机单测，再用与测试相同的arm64构建镜像编出`gk3boot.efi`、`gk3boot-stage1.efi`与`fastboot.img`，写入`version`，并核对两个EFI程序里的版本串：
+`make -C efi FASTBOOT_IMG=<路径>`把执行端嵌进第二级（`efi/boot/fbimg_blob.S`以`.incbin`放进只读数据段）：文件必须是gzip、不超过4 MiB，路径或内容变了就重新嵌入。不给时第二级不带执行端（§5.2第5条）；`scripts/test-boot.sh`的缺省构建即如此。
+
+`scripts/build-prebuilt.sh <输出目录>`先运行主机单测，再编出执行端`fastboot.img`（`scripts/build-fastboot-img.sh`），然后用与测试相同的arm64构建镜像编出嵌入这份`fastboot.img`的`gk3boot.efi`与`gk3boot-stage1.efi`，写入`version`，并核对第二级嵌入的正是这次编出的`fastboot.img`，以及两个EFI程序里的标记与版本串（输出目录里只有`gk3boot.efi`、`gk3boot-stage1.efi`与`version`，`fastboot.img`留在`build/fastboot/`）：
 
 - 工作树有未提交的改动时拒绝构建；构建镜像固定了编译器、binutils等包的版本，同一提交的产物逐字节相同。
 - x86_64宿主上以模拟方式运行arm64镜像，须先注册qemu-user的binfmt（Debian/Ubuntu：`apt install qemu-user-static`）。
 - 脚本不运行QEMU端到端测试，改动进入产物的源码时，打tag之前仍须按§8.2运行。
 
-GitHub Actions（`.github/workflows/build.yml`，arm64 runner）在每次推送时运行`make check`并构建产物；推送`v*` tag时另外发布release，附带`gk3boot.efi`（第二级）、`gk3boot-stage1.efi`（第一级）、`fastboot.img`、`version`、`commit`（构建所用的提交）与`SHA256SUMS`。
+GitHub Actions（`.github/workflows/build.yml`，arm64 runner）在每次推送时运行`make check`并构建产物；推送`v*` tag时另外发布release，附带`gk3boot.efi`（第二级，嵌有执行端）、`gk3boot-stage1.efi`（第一级）、`version`、`commit`（构建所用的提交）与`SHA256SUMS`。
 
 ### 8.5 使用方
 
-- **ROM**：local manifest将本仓库钉在发布tag上、检出至`bootable/gk3boot`（`libgk3core`由Soong直接编译）；`device/huawei/gaokun3/prebuilt-gk3boot/`中的配置钉住同一版本与各产物的sha256，构建之前由下载脚本从release获取产物。
+- **ROM**：local manifest将本仓库钉在发布tag上、检出至`bootable/gk3boot`（`libgk3core`由Soong直接编译）；`device/huawei/gaokun3/prebuilt-gk3boot/`中的`gk3boot.lock`钉住同一版本、提交与两个EFI程序的sha256，构建之前由下载脚本从release获取产物。第二级打进boot镜像的second段，第一级装进vendor（§7）。
 - **安装器**：安装器仓库以submodule `installer/backend/third_party/gk3boot`引用本仓库，按源码编入`libgk3core`。
