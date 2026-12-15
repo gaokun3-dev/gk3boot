@@ -211,8 +211,8 @@ efi        /EFI/gk3boot/gk3boot.efi
 第一级只做四件事：读`misc`并按GBL的规则选槽、为未确认的槽扣一次`tries`、读这一槽`boot_x`的second段并确认是第二级、用`LoadImage`/`StartImage`从内存把控制交给第二级（§4.2）。
 
 - 不显示菜单、不画图、不读按键；ConOut只在终止路径（§4.4）输出ASCII文字。
-- 不写ESP、GK3记录与BCB。写入只限三处：BCAB（扣`tries`、标记不可启动）、`LoaderEntryOneShot`（§4.2第5、7步），以及终止路径里的`LoaderConfigTimeoutOneShot`。
-- 任何情况下都不返回外层：第二级加载失败或返回时把这一槽标为不可启动、重新选槽，没有可用的第二级时走终止路径。
+- 不写ESP、GK3记录与BCB。写入只限三处：BCAB（扣`tries`及还回、标记不可启动）、`LoaderEntryOneShot`（§4.2第5、7步），以及终止路径里的`LoaderConfigTimeoutOneShot`。
+- 任何情况下都不返回外层：这一槽的第二级加载失败或返回时把这一槽标为不可启动、重新选槽；没有可用的第二级，或失败与槽无关时，走终止路径。
 - 正常开机（选中的槽已标成功）的I/O：GPT、`misc`前64 KiB、`boot_x`的头与second段各读一次，不写。PE不超过64 KiB（`efi/Makefile`的`check`断言），二进制里有ASCII标记`gk3boot-stage1 <版本> s1abi=2`（§3.6）。
 
 ### 4.2 选槽与加载第二级
@@ -231,7 +231,7 @@ efi        /EFI/gk3boot/gk3boot.efi
    两槽都没有可用的第二级（`forced`时是这一槽没有）时走终止路径。
 5. 种类为`boot`、按第3步要扣、且这一槽未标成功时扣一次（`gk3_bcab_mark_attempt`）。BCAB改过（扣过`tries`或标过不可启动）就写回`misc`并读回核对；写不进去时这一次不算扣过（`gk3.s1tried=0`），交给第二级（第二级会再试着写，写不进去时fail-open）。扣过时再把`LoaderEntryOneShot`预置为`LoaderEntrySelected`（条件与第二级相同，§5.7）：新槽的第二级开机即卡死、被看门狗复位时，外层仍回到这个条目继续扣（§4.5）。
 6. 从内存`LoadImage`：SourceBuffer为second段，设备路径为ESP上的虚拟路径`\EFI\gk3boot\boot_<x>`（`<x>`是读取second段的那一槽，ESP上并没有这个文件），第二级的`DeviceHandle`因此是ESP，它据此找盘、写ESP日志。然后写LoadOptions（§4.3），把看门狗设为120秒（代码`0x10003`，第二级早期卡死时由固件复位），`StartImage`。
-7. 加载失败或第二级返回：先删除第5步预置的`LoaderEntryOneShot`（之后选出的槽不扣`tries`时，第二级不知道有它）；种类为`boot`时把这一槽标为不可启动（原因7加载失败，8返回），回到第4步；其他种类走终止路径。
+7. 加载失败或第二级返回：先删除第5步预置的`LoaderEntryOneShot`（之后选出的槽不扣`tries`时，第二级不知道有它）；种类为`boot`时把这一槽标为不可启动（原因7加载失败，8返回），回到第4步；其他种类走终止路径。失败与这一槽无关时（条目的`options`太长、交给第二级的LoadOptions放不下，做不出设备路径，取不到第二级的`LoadedImage`），换哪一槽结果都一样：不标记任何一槽，第5步为这一槽扣过的那一次还回去（`gk3_bcab_refund_attempt`），走终止路径。
 
 一次开机最多试8轮。第一级拒绝并标为不可启动的槽与原因经`gk3.s1bad`交给第二级，由第二级记进GK3记录（事件`boot_corrupt`，§3.5）。
 
@@ -252,7 +252,7 @@ efi        /EFI/gk3boot/gk3boot.efi
 
 ### 4.4 终止路径
 
-没有可用的第二级时（两槽都试过，或`gk3.slot`指定的那一槽不行），以及第一级自己出错时（分配内存、读GPT或`misc`失败等），第一级在ConOut上输出`gk3boot: no usable gk3boot second stage in boot_a or boot_b`，其后逐行列出第一级自己的错误与每一次尝试的槽和原因。还没有写回的不可启动标记先写回BCAB（写不进去时另起一行说明）。第一级不写ESP日志，屏幕是唯一的诊断。然后：
+没有可用的第二级时（两槽都试过，或`gk3.slot`指定的那一槽不行），以及第一级自己出错或遇到与槽无关的失败时（分配内存、读GPT或`misc`失败、条目的`options`太长等），第一级在ConOut上输出`gk3boot: no usable gk3boot second stage in boot_a or boot_b`，其后逐行列出第一级自己的错误与每一次尝试的槽和原因。还没有写回的BCAB改动（不可启动标记、还回的`tries`）先写回（写不进去时另起一行说明）。第一级不写ESP日志，屏幕是唯一的诊断。然后：
 
 - 外层的`LoaderFeatures`有bit1（`CONFIG_TIMEOUT_ONE_SHOT`）时写`LoaderConfigTimeoutOneShot=menu-force`（属性`NV|BS|RT`，读回核对），10秒后冷复位：外层显示菜单、不倒计时，用户可以进入其他系统或安装器。
 - 否则（没有bit1，或写入、读回失败）关闭看门狗，60秒后关机。变量没有写好时不复位：复位后外层会按默认项再次启动第一级。
@@ -508,7 +508,7 @@ make fbd-unit
 # gk3probe.efi：AAVMF + systemd-boot + NVMe下的硬件探针（五个场景）
 bash scripts/test-probe.sh
 
-# 第一级与第二级：QEMU端到端（缺省44个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
+# 第一级与第二级：QEMU端到端（缺省45个场景；GK3_BOOTIMG给出实机镜像时另有real，GK3_VISOR_EFI给出Visor时另有visor-*，
 # build/里已有fastboot.img与测试内核时另有exec-*）
 bash scripts/test-boot.sh
 

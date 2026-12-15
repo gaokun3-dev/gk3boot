@@ -127,6 +127,8 @@
 #   s1-record-newer     记录的版本号是 2（以后的格式）→ 第二级不重建、不写；misc 逐字节不变
 #   s1-none             两槽都没有 second 段 → 第一级标 _a 不可启动、两槽都试过 → 终止路径：LoaderConfigTimeoutOneShot=menu-force
 #                       → 冷复位 → systemd-boot 停在菜单上；记录不变
+#   s1-longopts         _b 15/6 未成功、条目的 options 900 多个字符，交给第二级的 LoadOptions 放不下：与槽无关，第一级不标
+#                       任何一槽、还回为 _b 扣的那一次、撤销 OneShot，走终止路径；misc 逐字节不变
 #   s1-refund-recovery  _b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot → 第二级交给 recovery
 #                       之前把这一次还回去（README §5.5）：BCAB 回到 15/6，misc 逐字节不变，OneShot 照常留给 recovery
 #   s1-refund-poweroff  _b 15/6 未成功，menupick=poweroff → 第一级扣到 5 → 第二级还回这一次、撤销第一级预置的 OneShot 后
@@ -162,7 +164,7 @@ if [ ${#SCEN[@]} -eq 0 ]; then
           menu-poweroff menu-other menu-recovery menu-fastboot menu-fastboot-none menu-fox menu-fox-absent failopen-menu
           failopen-keys failopen-handoff
           s1-boot s1-options s1-tried s1-bcb s1-nos2 s1-abi1 s1-s2-return s1-merging-other s1-s2-reset s1-record-newer
-          s1-none s1-refund-recovery s1-refund-poweroff)
+          s1-none s1-longopts s1-refund-recovery s1-refund-poweroff)
     [ -n "${VISOR_EFI:-}" ] && [ -s "${VISOR_EFI:-}" ] && SCEN+=(visor-boot visor-oneshot visor-menu-force visor-other)
     [ -n "${FBI_IMG:-}" ] && [ -s "${FBI_IMG:-}" ] && [ -s "${FBI_MODULES:-/nonexistent}/order" ] && \
         SCEN+=(exec-bootloader exec-wipe exec-bootloop exec-tools exec-other-systems)
@@ -1421,6 +1423,30 @@ EOF
             vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # systemd-boot 读到后就删（boot.c 的 config_load_defaults）
             # 终止路径写下 _a 的不可启动标记（BCAB）；第一级不写 GK3 记录
             python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --bcab "a=15/0 b=14/0" --rec-unchanged || r=1
+            [ $r = 0 ]; } ;;
+    s1-longopts)
+        say "s1-longopts：_b 15/6 未成功、条目的 options 900 多个字符，交给第二级的 LoadOptions 放不下 → 与槽无关：第一级"
+        say "  不标任何一槽、还回为 _b 扣的那一次、撤销 OneShot，走终止路径；misc 逐字节不变"
+        s1fresh "$d" "gk3.dispatch=1 gk3.pad=$(printf 'x%.0s' $(seq 1 940))" --boot-a "$P/linux-a.img" \
+            --boot-b "$P/linux-b.img" --misc "$P/misc-b-active.bin" && {
+            r=0
+            Q=(--stop-on "Restarting into the boot menu in 10 s" --stop-delay 30)
+            s1_run "$s" "$d" 1 || r=1
+            t "终止路径：只列出第一级自己的原因（options 太长），没有哪一槽被试过、被标记" python3 - "$d/serial-1.txt" "$BOOT_VERSION" <<'EOF'
+import re, sys
+L = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+i = L.index("gk3boot: no usable gk3boot second stage in boot_a or boot_b")
+assert re.fullmatch(r"  first stage %s: entry options too long \(\d+ chars\)" % re.escape(sys.argv[2]), L[i + 1]), L[i + 1]
+assert L[i + 2] == "Restarting into the boot menu in 10 s", L[i + 2]
+EOF
+            [ $? = 0 ] || r=1
+            t "第一级只跑了一次" test "$(grep -c 'gk3boot: no usable gk3boot second stage' "$d/serial-1.txt")" = 1 || r=1
+            t "第二级一次也没起来（没有 ESP 日志），之后什么都没启动" sh -c "
+                test ! -s '$d/newlogs-1.txt' && ! grep -q 'GK3-INIT hello\|GK3-FAKE' '$d/serial-1.txt'" || r=1
+            vis "$d" LoaderEntryOneShot "(absent)" || r=1
+            vis "$d" LoaderConfigTimeoutOneShot "(absent)" || r=1    # 复位后 systemd-boot 读到就删
+            # 第一级为 _b 扣到 5、写回，失败后还回 6、在终止路径写回：BCAB 逐字节回到原样
+            python3 qemu/check_misc.py "$d/misc-before-1.bin" "$d/misc-after-1.bin" --unchanged || r=1
             [ $r = 0 ]; } ;;
     s1-refund-recovery)
         say "s1-refund-recovery：_b 15/6 未成功、boot_b 带 recovery，menupick=recovery → 第一级扣到 5、预置 OneShot；第二级交给"

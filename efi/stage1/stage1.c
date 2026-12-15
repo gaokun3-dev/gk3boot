@@ -11,8 +11,9 @@
  *      开机即卡死、被看门狗复位，外层也回到这里继续扣，扣完回到旧槽，连同旧版第二级。进 recovery、执行端的那一次不扣
  *      （BCB 不为空）；这几种之后又改为启动 Android 的，由第二级扣；
  *   4. 从内存 LoadImage（设备路径是 ESP 上的虚拟路径 \EFI\gk3boot\boot_<x>，第二级的 DeviceHandle 因此是 ESP）、
- *      把选槽结果写进 LoadOptions（gk3_s1_loadopts，第一级 ABI 2）、StartImage。加载失败或第二级返回：这一槽标为
- *      不可启动，重新选槽。
+ *      把选槽结果写进 LoadOptions（gk3_s1_loadopts，第一级 ABI 2）、StartImage。这一份第二级 LoadImage 失败或返回：
+ *      这一槽标为不可启动，重新选槽。与槽无关的失败（条目的 options 太长、做不出设备路径等）不标，为这一槽扣的那一次
+ *      还回去，走终止路径。
  * 没有可启动的槽（noslot、merging）时不扣、不标，只为执行端加载 active 槽（不行时另一槽）的第二级。BCAB 无效时不写，
  * 加载提示槽（不行时另一槽）的第二级。
  *
@@ -20,7 +21,7 @@
  * 不倒计时），否则 60 秒后关机。第一级不停止 EC 的开机看门狗，没人操作时约 60 秒后平板仍会关机再开机（README §4.4）。
  *
  * 禁止：不显示菜单、不画图、不读按键；ConOut 只在终止路径输出 ASCII 文字；不写 ESP、不写 GK3 记录、不碰 BCB；
- * 写入只限 BCAB（扣 tries、标不可启动）、LoaderEntryOneShot 与终止路径里的 LoaderConfigTimeoutOneShot；
+ * 写入只限 BCAB（扣 tries 及还回、标不可启动）、LoaderEntryOneShot 与终止路径里的 LoaderConfigTimeoutOneShot；
  * 任何情况下都不返回外层。正常开机（已确认的槽）的 I/O：GPT、misc 64 KiB、boot_x 的头与 second 段各读一次，不写。
  */
 #include "gk3efi.h"
@@ -258,7 +259,7 @@ static void __attribute__((noreturn)) terminal(void)
     for (unsigned i = 0; i < n_tried; i++)
         gk3_screenf("  _%c: %s\n", 'a' + S->tried[i].slot, S->tried[i].why);
     if (bc_dirty && !write_bcab())
-        gk3_screenf("  (marking the slots unbootable could not be written)\n");
+        gk3_screenf("  (the changes to BCAB could not be written)\n");
     /* 外层支持 LoaderConfigTimeoutOneShot 时让它显示菜单、不倒计时；写不进去就不复位（否则外层又启动我们，循环） */
     if (gk3_bli_features(&f) && (f & GK3_BLI_FEAT_CONFIG_TIMEOUT_ONE_SHOT) &&
         !EFI_ERROR(gk3_bli_set(u"LoaderConfigTimeoutOneShot", "menu-force"))) {
@@ -277,17 +278,26 @@ static void __attribute__((noreturn)) terminal(void)
 
 /* ------------------------------------------------------------------ 加载第二级 */
 
-/* 加载并启动 slot 的第二级。只有失败才回来：返回 GK3_BOOTC_S2_LOAD 或 GK3_BOOTC_S2_RETURNED，原因记进 tried */
+/* 加载并启动 slot 的第二级。只有失败才回来：这一份第二级 LoadImage 失败或返回时返回 GK3_BOOTC_S2_LOAD /
+ * GK3_BOOTC_S2_RETURNED，原因记进 tried；与这一槽无关的失败（条目的 options 太长、做不出设备路径、LoadedImage）返回 0，
+ * 原因在 self_why —— 换哪一槽都一样，不能因此把槽标为不可启动 */
 static uint8_t start_s2(unsigned slot, const uint8_t *img, size_t len, const char *ver)
 {
     static CHAR16 path[] = u"\\EFI\\gk3boot\\boot_a";
     EFI_HANDLE h = NULL;
     EFI_LOADED_IMAGE_PROTOCOL *li = NULL;
+    long n = gk3_s1_loadopts(self_li->LoadOptions, self_li->LoadOptionsSize / sizeof(CHAR16), &info,
+                             (uint16_t *)S->opts16, OPTS_MAX);
+    if (n < 0) {
+        gk3_snprintf(self_why, sizeof(self_why), "entry options too long (%u chars)",
+                     (unsigned)(self_li->LoadOptionsSize / sizeof(CHAR16)));
+        return 0;
+    }
     path[sizeof(path) / sizeof(path[0]) - 2] = (CHAR16)('a' + slot);
     EFI_DEVICE_PATH_PROTOCOL *dp = gk3_file_dp(self_li->DeviceHandle, path);
     if (!dp) {
-        note(slot, "second stage %s: no device path", ver);
-        return GK3_BOOTC_S2_LOAD;
+        gk3_snprintf(self_why, sizeof(self_why), "no device path for the second stage");
+        return 0;
     }
     EFI_STATUS st = gk3_bs->LoadImage(FALSE, gk3_image, dp, (void *)img, len, &h);
     gk3_free(dp);
@@ -298,15 +308,8 @@ static uint8_t start_s2(unsigned slot, const uint8_t *img, size_t len, const cha
     st = gk3_bs->HandleProtocol(h, (EFI_GUID *)&gk3_guid_loaded_image, (void **)&li);
     if (EFI_ERROR(st) || !li) {
         gk3_bs->UnloadImage(h);
-        note(slot, "second stage %s: LoadedImage: %s", ver, gk3_efi_strerror(st));
-        return GK3_BOOTC_S2_LOAD;
-    }
-    long n = gk3_s1_loadopts(self_li->LoadOptions, self_li->LoadOptionsSize / sizeof(CHAR16), &info,
-                             (uint16_t *)S->opts16, OPTS_MAX);
-    if (n < 0) {
-        gk3_bs->UnloadImage(h);
-        note(slot, "second stage %s: LoadOptions do not fit", ver);
-        return GK3_BOOTC_S2_LOAD;
+        gk3_snprintf(self_why, sizeof(self_why), "LoadedImage of the second stage: %s", gk3_efi_strerror(st));
+        return 0;
     }
     li->LoadOptions = S->opts16;
     li->LoadOptionsSize = (UINT32)((n + 1) * sizeof(CHAR16));
@@ -439,6 +442,12 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
          * 默认项（之后再扣 tries 时重新预置） */
         if (oneshot)
             (void)gk3_bli_set(u"LoaderEntryOneShot", NULL);
+        if (!fail) {
+            /* 与这一槽无关的失败：不标；为它扣的那一次还回去，终止路径写回 */
+            if (info.tried && gk3_bcab_refund_attempt(bc, slot, NULL, NULL))
+                bc_dirty = true;
+            terminal();
+        }
         if (info.sel != GK3_S1SEL_BOOT)
             terminal();
         bad_slot(slot, fail);
