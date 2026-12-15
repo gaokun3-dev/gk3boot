@@ -1121,7 +1121,9 @@ static void set_slot(const gk3_sel *s)
         g_event = "forced";
         return;
     }
-    g_slot = s->kind == GK3_SEL_BCAB_INVALID ? g_hint : s->slot;
+    /* BCAB 无效：不经第一级时按提示槽；经第一级时是它加载第二级的那一槽（提示槽没有可用的第二级时它改用另一槽，
+     * s1_selection 放在 s->slot 里） */
+    g_slot = s->kind == GK3_SEL_BCAB_INVALID && !s1.via ? g_hint : s->slot;
     g_event = s->kind == GK3_SEL_BOOT && s->fallback ? "fallback" : s->kind == GK3_SEL_BCAB_INVALID ? "bcab_invalid"
                                                                                                   : "none";
 }
@@ -1540,8 +1542,8 @@ static void step_misc(void)
                       "refusing to fall back to _%c; executor not used (%s)", 'a' + s.slot,
                       'a' + (s.slot ^ 1), opt.observe ? "observe mode" : "dispatch off");
         if (s.kind == GK3_SEL_BCAB_INVALID && !opt.observe)
-            notable("bcab invalid (%s): booting hint _%c without writing misc (the HAL re-initialises it)",
-                    gk3_strerror(s.bcab_err), 'a' + g_hint);
+            notable("bcab invalid (%s): booting %s _%c without writing misc (the HAL re-initialises it)",
+                    gk3_strerror(s.bcab_err), g_slot == g_hint ? "hint" : "the first stage's slot", 'a' + g_slot);
         gk3_logf("slot: _%c (event=%s)\n", 'a' + g_slot, g_event);
     }
 
